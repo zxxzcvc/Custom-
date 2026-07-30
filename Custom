@@ -1,0 +1,2465 @@
+--[[
+    SmoothMenu — smooth animated menu for Roblox (MacSploit + Delta)
+
+    Controls: RightShift toggles the menu (keyboard) or tap the floating
+    bubble (mobile). Drag the top bar to move the window. The dimmed /
+    blurred backdrop does NOT block game input.
+
+    Tabs:
+      Player   — Fly, Noclip, WalkSpeed, JumpPower, Fling, TP Tool,
+                 TP Unanchored (tpua) with a target player selector
+      Visuals  — Player ESP (Box / Shader / Outline / Health / Tracer,
+                 each toggleable + color-pickable via the arrow panel)
+      Aimbot   — FOV circle, wall check, team check, smoothness slider
+      Settings — UI scale, config save/load by name, destroy
+
+    Library API:
+        local menu = Menu.new("Title")
+        local tab  = menu:AddTab("Name")
+        tab:AddSection("GROUP")           tab:AddLabel("text")
+        tab:AddButton("text", fn)         tab:AddToggle("text", def, fn)
+        tab:AddSlider("text", mi, ma, def, fn)
+        tab:AddTextbox("label", "placeholder", fn)
+        tab:AddDropdown("label", providerFnOrTable, default, fn)
+        tab:AddToggleConfig("text", def, fn)  -- toggle + expandable rows
+        menu:PickColor(color, liveFn)     -- color picker popup
+]]
+
+local TweenService     = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local RunService       = game:GetService("RunService")
+local Players          = game:GetService("Players")
+local Lighting         = game:GetService("Lighting")
+local HttpService      = game:GetService("HttpService")
+
+local TOGGLE_KEY = Enum.KeyCode.RightShift
+
+local Theme = {
+	Bg        = Color3.fromRGB(30, 30, 36),
+	TopBar    = Color3.fromRGB(35, 35, 42),
+	Sidebar   = Color3.fromRGB(25, 25, 30),
+	Element   = Color3.fromRGB(40, 40, 48),
+	Hover     = Color3.fromRGB(52, 52, 62),
+	Off       = Color3.fromRGB(58, 58, 68),
+	Accent    = Color3.fromRGB(140, 150, 255),
+	AccentDim = Color3.fromRGB(95, 105, 205),
+	Text      = Color3.fromRGB(242, 242, 248),
+	SubText   = Color3.fromRGB(158, 158, 172),
+	Stroke    = Color3.fromRGB(255, 255, 255),
+}
+
+-- ============================ helpers ============================
+
+local function make(class, props, parent)
+	local inst = Instance.new(class)
+	for k, v in pairs(props) do
+		inst[k] = v
+	end
+	inst.Parent = parent
+	return inst
+end
+
+local function round(inst, radius)
+	return make("UICorner", { CornerRadius = UDim.new(radius and 0 or 1, radius or 0) }, inst)
+end
+
+local function edge(inst, transparency, color)
+	return make("UIStroke", {
+		Color = color or Theme.Stroke,
+		Transparency = transparency or 0.88,
+		Thickness = 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, inst)
+end
+
+-- a down-chevron built from two rotated bars — pure Frames always
+-- render, unlike Unicode triangle glyphs which show as tofu boxes in
+-- Gotham. Rotate the returned holder 180° to flip it up.
+local function chevron(parent, size, color, zindex)
+	local z = zindex or 1
+	local holder = make("Frame", {
+		Size = UDim2.fromOffset(size, size),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundTransparency = 1,
+		ZIndex = z,
+	}, parent)
+	local len = size * 0.58
+	local thick = math.max(2, math.floor(size * 0.16))
+	local function bar(rot, dx)
+		local b = make("Frame", {
+			Size = UDim2.fromOffset(len, thick),
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, dx, 0.42, 0),
+			BackgroundColor3 = color,
+			BorderSizePixel = 0,
+			Rotation = rot,
+			ZIndex = z,
+		}, holder)
+		round(b, math.floor(thick / 2))
+		return b
+	end
+	local left = bar(45, -len * 0.30)
+	local right = bar(-45, len * 0.30)
+	return holder, function(c)
+		left.BackgroundColor3 = c
+		right.BackgroundColor3 = c
+	end
+end
+
+local function tween(obj, time, props, style, dir)
+	local t = TweenService:Create(
+		obj,
+		TweenInfo.new(time, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out),
+		props
+	)
+	t:Play()
+	return t
+end
+
+local function getGuiParent()
+	local ok, hui = pcall(function()
+		if typeof(gethui) == "function" then
+			return gethui()
+		end
+		return game:GetService("CoreGui")
+	end)
+	if ok and hui then
+		return hui
+	end
+	return Players.LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local function isPress(input)
+	return input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch
+end
+
+local function isMove(input)
+	return input.UserInputType == Enum.UserInputType.MouseMovement
+		or input.UserInputType == Enum.UserInputType.Touch
+end
+
+-- true if `input` continues or ends the drag started by `startInput`;
+-- keeps a second finger on mobile from hijacking someone else's drag
+local function sameDrag(startInput, input)
+	if not startInput then
+		return false
+	end
+	if input == startInput then
+		return true
+	end
+	return startInput.UserInputType == Enum.UserInputType.MouseButton1
+		and (input.UserInputType == Enum.UserInputType.MouseMovement
+			or input.UserInputType == Enum.UserInputType.MouseButton1)
+end
+
+-- ============================ classes ============================
+
+local Menu = {}
+Menu.__index = Menu
+
+local Tab = {}
+Tab.__index = Tab
+
+-- ----------------------------- Menu ------------------------------
+
+function Menu.new(title)
+	local self = setmetatable({}, Menu)
+	self.Tabs = {}
+	self.Current = nil
+	self.Open = false
+	self.BaseScale = 1
+	self._conns = {}
+
+	self.Gui = make("ScreenGui", {
+		Name = "Serek Yeild ;3",
+		ResetOnSpawn = false,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		IgnoreGuiInset = true,
+		DisplayOrder = 999,
+	}, getGuiParent())
+
+	-- dim layer behind the window; Active=false so game input passes through
+	self.Backdrop = make("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.new(0, 0, 0),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Active = false,
+		Visible = false,
+		ZIndex = 1,
+	}, self.Gui)
+
+	-- world blur behind the menu
+	pcall(function()
+		self.Blur = make("BlurEffect", { Size = 0, Name = "SmoothMenuBlur" }, Lighting)
+	end)
+
+	-- size the window to the screen so it fits phones and desktops alike
+	local camera = workspace.CurrentCamera
+	local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
+	local width  = math.clamp(math.floor(viewport.X * 0.58), 340, 560)
+	local height = math.clamp(math.floor(viewport.Y * 0.66), 250, 380)
+
+	-- Root carries position + scale; Main is the visible surface
+	self.Root = make("Frame", {
+		Size = UDim2.fromOffset(width, height),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		BackgroundTransparency = 1,
+		Visible = false,
+		ZIndex = 2,
+	}, self.Gui)
+	self.Scale = make("UIScale", { Scale = 0 }, self.Root)
+
+	make("ImageLabel", {
+		Size = UDim2.new(1, 90, 1, 90),
+		Position = UDim2.fromOffset(-45, -45),
+		BackgroundTransparency = 1,
+		Image = "rbxassetid://6014261993",
+		ImageColor3 = Color3.new(0, 0, 0),
+		ImageTransparency = 0.45,
+		ScaleType = Enum.ScaleType.Slice,
+		SliceCenter = Rect.new(49, 49, 450, 450),
+		ZIndex = 1,
+	}, self.Root)
+
+	self.Main = make("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Theme.Bg,
+		BorderSizePixel = 0,
+		ZIndex = 2,
+	}, self.Root)
+	round(self.Main, 14)
+	edge(self.Main, 0.85)
+
+	-- top bar
+	self.TopBar = make("Frame", {
+		Size = UDim2.new(1, 0, 0, 46),
+		BackgroundColor3 = Theme.TopBar,
+		BorderSizePixel = 0,
+	}, self.Main)
+	round(self.TopBar, 14)
+	make("Frame", {
+		Size = UDim2.new(1, 0, 0, 14),
+		Position = UDim2.new(0, 0, 1, -14),
+		BackgroundColor3 = Theme.TopBar,
+		BorderSizePixel = 0,
+	}, self.TopBar)
+
+	-- accent hairline under the top bar, faded at the edges
+	local hairline = make("Frame", {
+		Size = UDim2.new(1, -20, 0, 1),
+		Position = UDim2.new(0, 10, 1, 0),
+		BackgroundColor3 = Theme.Accent,
+		BorderSizePixel = 0,
+		ZIndex = 3,
+	}, self.TopBar)
+	make("UIGradient", {
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.5, 0.25),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+	}, hairline)
+
+	make("TextLabel", {
+		Size = UDim2.new(1, -100, 1, 0),
+		Position = UDim2.fromOffset(16, 0),
+		BackgroundTransparency = 1,
+		Text = title or "Menu",
+		TextColor3 = Theme.Text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 17,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 3,
+	}, self.TopBar)
+
+	local closeBtn = make("TextButton", {
+		Size = UDim2.fromOffset(32, 32),
+		Position = UDim2.new(1, -40, 0, 7),
+		BackgroundColor3 = Theme.Element,
+		Text = "×",
+		TextColor3 = Theme.Text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 20,
+		AutoButtonColor = false,
+		ZIndex = 3,
+	}, self.TopBar)
+	round(closeBtn)
+	closeBtn.MouseEnter:Connect(function()
+		tween(closeBtn, 0.15, { BackgroundColor3 = Color3.fromRGB(200, 75, 85) })
+	end)
+	closeBtn.MouseLeave:Connect(function()
+		tween(closeBtn, 0.15, { BackgroundColor3 = Theme.Element })
+	end)
+	closeBtn.MouseButton1Click:Connect(function()
+		self:SetOpen(false)
+	end)
+
+	-- sidebar
+	self.Sidebar = make("Frame", {
+		Size = UDim2.new(0, 118, 1, -58),
+		Position = UDim2.fromOffset(10, 52),
+		BackgroundColor3 = Theme.Sidebar,
+		BorderSizePixel = 0,
+	}, self.Main)
+	round(self.Sidebar, 10)
+
+	-- pill that slides to the selected tab
+	self.Selector = make("Frame", {
+		Size = UDim2.new(1, -12, 0, 38),
+		Position = UDim2.fromOffset(6, 6),
+		BackgroundColor3 = Theme.Accent,
+		BackgroundTransparency = 0.85,
+		BorderSizePixel = 0,
+	}, self.Sidebar)
+	round(self.Selector, 8)
+	local selBar = make("Frame", {
+		Size = UDim2.new(0, 3, 1, -12),
+		Position = UDim2.new(0, 0, 0, 6),
+		BackgroundColor3 = Theme.Accent,
+		BorderSizePixel = 0,
+	}, self.Selector)
+	round(selBar, 2)
+
+	-- page container
+	self.PageHolder = make("Frame", {
+		Size = UDim2.new(1, -148, 1, -62),
+		Position = UDim2.fromOffset(138, 54),
+		BackgroundTransparency = 1,
+		ClipsDescendants = true,
+	}, self.Main)
+
+	self:_makeFloatButton()
+	self:_bindDrag()
+	self:_bindToggleKey()
+
+	return self
+end
+
+-- floating bubble: tap to open/close the menu, drag to reposition it
+function Menu:_makeFloatButton()
+	local btn = make("TextButton", {
+		Size = UDim2.fromOffset(50, 50),
+		Position = UDim2.new(0, 14, 0.4, 0),
+		BackgroundColor3 = Theme.TopBar,
+		Text = "≡",
+		TextColor3 = Theme.Accent,
+		Font = Enum.Font.GothamBold,
+		TextSize = 26,
+		AutoButtonColor = false,
+		ZIndex = 3,
+	}, self.Gui)
+	round(btn)
+	edge(btn, 0.6, Theme.Accent)
+	self.FloatBtn = btn
+
+	local dragging = false
+	local moved = false
+	local dragStart, basePos, dragInput
+
+	table.insert(self._conns, btn.InputBegan:Connect(function(input)
+		if isPress(input) and not dragging then
+			dragging = true
+			moved = false
+			dragInput = input
+			dragStart = input.Position
+			basePos = btn.Position
+			tween(btn, 0.1, { Size = UDim2.fromOffset(44, 44) }, Enum.EasingStyle.Quad)
+		end
+	end))
+
+	table.insert(self._conns, UserInputService.InputChanged:Connect(function(input)
+		if dragging and isMove(input) and sameDrag(dragInput, input) then
+			local delta = input.Position - dragStart
+			if delta.Magnitude > 10 then
+				moved = true
+			end
+			if moved then
+				btn.Position = UDim2.new(
+					basePos.X.Scale, basePos.X.Offset + delta.X,
+					basePos.Y.Scale, basePos.Y.Offset + delta.Y
+				)
+			end
+		end
+	end))
+
+	table.insert(self._conns, UserInputService.InputEnded:Connect(function(input)
+		if dragging and isPress(input) and sameDrag(dragInput, input) then
+			dragging = false
+			dragInput = nil
+			tween(btn, 0.25, { Size = UDim2.fromOffset(50, 50) }, Enum.EasingStyle.Back)
+			-- a press that never moved is a tap → toggle the menu
+			if not moved then
+				self:SetOpen(not self.Open)
+			end
+		end
+	end))
+end
+
+-- smooth drag: input moves a target, RenderStepped glides the window to it
+function Menu:_bindDrag()
+	self._targetPos = self.Root.Position
+	local dragging = false
+	local dragStart, basePos, dragInput
+
+	table.insert(self._conns, self.TopBar.InputBegan:Connect(function(input)
+		if isPress(input) and not dragging then
+			dragging = true
+			dragInput = input
+			dragStart = input.Position
+			basePos = self._targetPos
+		end
+	end))
+
+	table.insert(self._conns, UserInputService.InputChanged:Connect(function(input)
+		if dragging and isMove(input) and sameDrag(dragInput, input) then
+			local delta = input.Position - dragStart
+			self._targetPos = UDim2.new(
+				basePos.X.Scale, basePos.X.Offset + delta.X,
+				basePos.Y.Scale, basePos.Y.Offset + delta.Y
+			)
+		end
+	end))
+
+	table.insert(self._conns, UserInputService.InputEnded:Connect(function(input)
+		if dragging and isPress(input) and sameDrag(dragInput, input) then
+			dragging = false
+			dragInput = nil
+		end
+	end))
+
+	table.insert(self._conns, RunService.RenderStepped:Connect(function(dt)
+		local alpha = 1 - math.exp(-dt * 14)
+		self.Root.Position = self.Root.Position:Lerp(self._targetPos, alpha)
+	end))
+end
+
+function Menu:_bindToggleKey()
+	table.insert(self._conns, UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if gameProcessed then return end
+		if input.KeyCode == TOGGLE_KEY then
+			self:SetOpen(not self.Open)
+		end
+	end))
+end
+
+function Menu:SetOpen(open)
+	self.Open = open
+	if open then
+		self.Root.Visible = true
+		self.Backdrop.Visible = true
+		tween(self.Backdrop, 0.3, { BackgroundTransparency = 0.5 })
+		if self.Blur then
+			tween(self.Blur, 0.3, { Size = 12 })
+		end
+		tween(self.Scale, 0.45, { Scale = self.BaseScale }, Enum.EasingStyle.Back)
+		tween(self.FloatBtn, 0.2, { TextColor3 = Theme.SubText })
+	else
+		tween(self.FloatBtn, 0.2, { TextColor3 = Theme.Accent })
+		tween(self.Backdrop, 0.25, { BackgroundTransparency = 1 })
+		if self.Blur then
+			tween(self.Blur, 0.25, { Size = 0 })
+		end
+		local t = tween(self.Scale, 0.25, { Scale = 0 })
+		t.Completed:Connect(function(state)
+			-- guard: a re-open mid-shrink cancels this tween; only hide on a clean finish
+			if state == Enum.PlaybackState.Completed then
+				self.Root.Visible = false
+				self.Backdrop.Visible = false
+			end
+		end)
+	end
+end
+
+function Menu:Toggle()
+	self:SetOpen(not self.Open)
+end
+
+function Menu:AddTab(name)
+	local index = #self.Tabs + 1
+
+	local tab = setmetatable({}, Tab)
+	tab.Menu = self
+	tab.Index = index
+
+	tab.Button = make("TextButton", {
+		Size = UDim2.new(1, -12, 0, 38),
+		Position = UDim2.fromOffset(6, 6 + (index - 1) * 42),
+		BackgroundTransparency = 1,
+		Text = name,
+		TextColor3 = Theme.SubText,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		AutoButtonColor = false,
+	}, self.Sidebar)
+	make("UIPadding", { PaddingLeft = UDim.new(0, 14) }, tab.Button)
+
+	tab.Page = make("Frame", {
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundTransparency = 1,
+		Visible = false,
+	}, self.PageHolder)
+
+	tab.List = make("ScrollingFrame", {
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 4,
+		ScrollBarImageColor3 = Theme.Off,
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	}, tab.Page)
+	make("UIListLayout", {
+		Padding = UDim.new(0, 8),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, tab.List)
+	make("UIPadding", {
+		PaddingTop = UDim.new(0, 2),
+		PaddingBottom = UDim.new(0, 8),
+		PaddingRight = UDim.new(0, 10),
+	}, tab.List)
+
+	tab.Button.MouseEnter:Connect(function()
+		if self.Current ~= tab then
+			tween(tab.Button, 0.15, { TextColor3 = Theme.Text })
+		end
+	end)
+	tab.Button.MouseLeave:Connect(function()
+		if self.Current ~= tab then
+			tween(tab.Button, 0.15, { TextColor3 = Theme.SubText })
+		end
+	end)
+	tab.Button.MouseButton1Click:Connect(function()
+		self:SelectTab(tab)
+	end)
+
+	table.insert(self.Tabs, tab)
+	if not self.Current then
+		self:SelectTab(tab)
+	end
+	return tab
+end
+
+function Menu:SelectTab(tab)
+	if self.Current == tab then return end
+	local old = self.Current
+	self.Current = tab
+
+	tween(self.Selector, 0.35, { Position = UDim2.fromOffset(6, 6 + (tab.Index - 1) * 42) },
+		Enum.EasingStyle.Back)
+	tween(tab.Button, 0.2, { TextColor3 = Theme.Text })
+
+	if old then
+		tween(old.Button, 0.2, { TextColor3 = Theme.SubText })
+		old.Page.Visible = false
+	end
+
+	tab.Page.Visible = true
+	tab.Page.Position = UDim2.fromOffset(0, 20)
+	tween(tab.Page, 0.35, { Position = UDim2.fromOffset(0, 0) })
+end
+
+-- ------------------------ color picker popup ------------------------
+
+local HUE_SEQUENCE = ColorSequence.new({
+	ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 0, 0)),
+	ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
+	ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0)),
+	ColorSequenceKeypoint.new(0.50, Color3.fromRGB(0, 255, 255)),
+	ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
+	ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255)),
+	ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 0, 0)),
+})
+
+function Menu:_ensurePicker()
+	if self.PickerOverlay then return end
+
+	local overlay = make("TextButton", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.new(0, 0, 0),
+		BackgroundTransparency = 0.45,
+		Text = "",
+		AutoButtonColor = false,
+		Visible = false,
+		ZIndex = 20,
+	}, self.Gui)
+	self.PickerOverlay = overlay
+
+	local panel = make("Frame", {
+		Size = UDim2.fromOffset(300, 258),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		BackgroundColor3 = Theme.Bg,
+		BorderSizePixel = 0,
+		Active = true,
+		ZIndex = 21,
+	}, overlay)
+	round(panel, 12)
+	edge(panel, 0.8)
+	local panelScale = make("UIScale", { Scale = 1 }, panel)
+
+	make("TextLabel", {
+		Size = UDim2.new(0, 100, 0, 20),
+		Position = UDim2.fromOffset(12, 178),
+		BackgroundTransparency = 1,
+		Text = "Pick a color",
+		TextColor3 = Theme.SubText,
+		Font = Enum.Font.Gotham,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 22,
+	}, panel)
+
+	-- saturation / value square
+	local sv = make("TextButton", {
+		Size = UDim2.fromOffset(190, 160),
+		Position = UDim2.fromOffset(12, 12),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		Text = "",
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		ZIndex = 22,
+	}, panel)
+	round(sv, 8)
+	local svGrad = make("UIGradient", {
+		Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromHSV(0, 1, 1)),
+	}, sv)
+	local svBlack = make("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.new(0, 0, 0),
+		BorderSizePixel = 0,
+		ZIndex = 23,
+	}, sv)
+	round(svBlack, 8)
+	make("UIGradient", {
+		Rotation = 90,
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(1, 0),
+		}),
+	}, svBlack)
+	local svCursor = make("Frame", {
+		Size = UDim2.fromOffset(12, 12),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BorderSizePixel = 0,
+		ZIndex = 24,
+	}, sv)
+	round(svCursor)
+	edge(svCursor, 0, Color3.new(1, 1, 1))
+
+	-- hue bar
+	local hueBar = make("TextButton", {
+		Size = UDim2.fromOffset(22, 160),
+		Position = UDim2.fromOffset(212, 12),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		Text = "",
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		ZIndex = 22,
+	}, panel)
+	round(hueBar, 6)
+	make("UIGradient", { Color = HUE_SEQUENCE, Rotation = 90 }, hueBar)
+	local hueCursor = make("Frame", {
+		Size = UDim2.new(1, 4, 0, 5),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0, 0),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BorderSizePixel = 0,
+		ZIndex = 24,
+	}, hueBar)
+	round(hueCursor, 2)
+	edge(hueCursor, 0.4, Color3.new(0, 0, 0))
+
+	-- preview
+	local preview = make("Frame", {
+		Size = UDim2.fromOffset(44, 34),
+		Position = UDim2.fromOffset(244, 12),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BorderSizePixel = 0,
+		ZIndex = 22,
+	}, panel)
+	round(preview, 8)
+	edge(preview, 0.6)
+
+	local done = make("TextButton", {
+		Size = UDim2.fromOffset(96, 38),
+		Position = UDim2.new(1, -108, 1, -50),
+		BackgroundColor3 = Theme.Accent,
+		Text = "Done",
+		TextColor3 = Color3.fromRGB(20, 20, 26),
+		Font = Enum.Font.GothamBold,
+		TextSize = 14,
+		AutoButtonColor = false,
+		ZIndex = 22,
+	}, panel)
+	round(done, 8)
+
+	local h, s, v = 0, 1, 1
+	local callback = nil
+
+	local function refresh(fireCallback)
+		local color = Color3.fromHSV(h, s, v)
+		svGrad.Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromHSV(h, 1, 1))
+		preview.BackgroundColor3 = color
+		svCursor.BackgroundColor3 = color
+		svCursor.Position = UDim2.new(s, 0, 1 - v, 0)
+		hueCursor.Position = UDim2.new(0.5, 0, h, 0)
+		if fireCallback and callback then
+			callback(color)
+		end
+	end
+
+	local svDrag, hueDrag = false, false
+	local svInput, hueInput
+
+	local function svUpdate(input)
+		local rel = Vector2.new(input.Position.X, input.Position.Y) - sv.AbsolutePosition
+		s = math.clamp(rel.X / sv.AbsoluteSize.X, 0, 1)
+		v = 1 - math.clamp(rel.Y / sv.AbsoluteSize.Y, 0, 1)
+		refresh(true)
+	end
+
+	local function hueUpdate(input)
+		local rel = input.Position.Y - hueBar.AbsolutePosition.Y
+		h = math.clamp(rel / hueBar.AbsoluteSize.Y, 0, 0.999)
+		refresh(true)
+	end
+
+	sv.InputBegan:Connect(function(input)
+		if isPress(input) then
+			svDrag = true
+			svInput = input
+			svUpdate(input)
+		end
+	end)
+	hueBar.InputBegan:Connect(function(input)
+		if isPress(input) then
+			hueDrag = true
+			hueInput = input
+			hueUpdate(input)
+		end
+	end)
+	table.insert(self._conns, UserInputService.InputChanged:Connect(function(input)
+		if isMove(input) then
+			if svDrag and sameDrag(svInput, input) then svUpdate(input) end
+			if hueDrag and sameDrag(hueInput, input) then hueUpdate(input) end
+		end
+	end))
+	table.insert(self._conns, UserInputService.InputEnded:Connect(function(input)
+		if isPress(input) then
+			if svDrag and sameDrag(svInput, input) then
+				svDrag = false
+				svInput = nil
+			end
+			if hueDrag and sameDrag(hueInput, input) then
+				hueDrag = false
+				hueInput = nil
+			end
+		end
+	end))
+
+	local function close()
+		callback = nil
+		overlay.Visible = false
+	end
+	done.MouseButton1Click:Connect(close)
+	overlay.MouseButton1Click:Connect(close)
+
+	self._pickerOpen = function(color, liveCallback)
+		h, s, v = Color3.toHSV(color)
+		callback = liveCallback
+		refresh(false)
+		overlay.Visible = true
+		panelScale.Scale = 0.85
+		tween(panelScale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
+	end
+end
+
+function Menu:PickColor(color, liveCallback)
+	self:_ensurePicker()
+	self._pickerOpen(color, liveCallback)
+end
+
+function Menu:Destroy()
+	for _, conn in ipairs(self._conns) do
+		conn:Disconnect()
+	end
+	if self.Blur then
+		pcall(function() self.Blur:Destroy() end)
+	end
+	self.Gui:Destroy()
+end
+
+-- ------------------------------ Tab ------------------------------
+
+function Tab:_row(height)
+	local row = make("Frame", {
+		Size = UDim2.new(1, 0, 0, height),
+		BackgroundColor3 = Theme.Element,
+		BorderSizePixel = 0,
+		LayoutOrder = #self.List:GetChildren(),
+	}, self.List)
+	round(row, 8)
+	return row
+end
+
+function Tab:AddSection(text)
+	local row = self:_row(24)
+	row.BackgroundTransparency = 1
+	make("TextLabel", {
+		Size = UDim2.new(1, -8, 1, 0),
+		Position = UDim2.fromOffset(4, 6),
+		BackgroundTransparency = 1,
+		Text = string.upper(text),
+		TextColor3 = Theme.SubText,
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, row)
+	return row
+end
+
+function Tab:AddLabel(text)
+	local row = self:_row(24)
+	row.BackgroundTransparency = 1
+	-- auto-grow so wrapped hint text never truncates on narrow phones
+	row.AutomaticSize = Enum.AutomaticSize.Y
+	row.Size = UDim2.new(1, 0, 0, 0)
+	make("UIPadding", {
+		PaddingTop = UDim.new(0, 4),
+		PaddingBottom = UDim.new(0, 4),
+	}, row)
+	local label = make("TextLabel", {
+		Size = UDim2.new(1, -8, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Position = UDim2.fromOffset(4, 0),
+		BackgroundTransparency = 1,
+		Text = text,
+		TextColor3 = Theme.SubText,
+		Font = Enum.Font.Gotham,
+		TextSize = 13,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, row)
+	return {
+		Set = function(_, newText)
+			label.Text = newText
+		end,
+	}
+end
+
+function Tab:AddButton(text, callback)
+	local row = self:_row(40)
+	local btn = make("TextButton", {
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundTransparency = 1,
+		Text = text,
+		TextColor3 = Theme.Text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 14,
+		AutoButtonColor = false,
+	}, row)
+
+	btn.MouseEnter:Connect(function()
+		tween(row, 0.15, { BackgroundColor3 = Theme.Hover })
+	end)
+	btn.MouseLeave:Connect(function()
+		tween(row, 0.15, { BackgroundColor3 = Theme.Element })
+	end)
+	btn.MouseButton1Click:Connect(function()
+		tween(row, 0.08, { BackgroundColor3 = Theme.AccentDim }).Completed:Connect(function(state)
+			if state == Enum.PlaybackState.Completed then
+				tween(row, 0.35, { BackgroundColor3 = Theme.Element })
+			end
+		end)
+		if callback then
+			task.spawn(callback)
+		end
+	end)
+	return row
+end
+
+-- shared pill-toggle builder: returns knob/track plus a render function.
+-- headerH is the fixed header height to center against — never Y-scale,
+-- because AddToggleConfig animates its row height and a scale-centered
+-- pill would drift out of the header
+local function buildPill(parent, xOffset, w, hgt, knobSize, state, headerH)
+	local track = make("Frame", {
+		Size = UDim2.fromOffset(w, hgt),
+		Position = UDim2.new(1, xOffset, 0, math.floor(((headerH or hgt) - hgt) / 2)),
+		BackgroundColor3 = state and Theme.Accent or Theme.Off,
+		BorderSizePixel = 0,
+	}, parent)
+	round(track)
+	local pad = math.floor((hgt - knobSize) / 2)
+	local onX = w - knobSize - pad
+	local knob = make("Frame", {
+		Size = UDim2.fromOffset(knobSize, knobSize),
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, state and onX or pad, 0.5, 0),
+		BackgroundColor3 = Theme.Text,
+		BorderSizePixel = 0,
+	}, track)
+	round(knob)
+	local function render(on)
+		tween(track, 0.25, { BackgroundColor3 = on and Theme.Accent or Theme.Off })
+		tween(knob, 0.3, { Position = UDim2.new(0, on and onX or pad, 0.5, 0) },
+			Enum.EasingStyle.Back)
+	end
+	return track, render
+end
+
+function Tab:AddToggle(text, default, callback)
+	local row = self:_row(42)
+	local state = default and true or false
+
+	make("TextLabel", {
+		Size = UDim2.new(1, -76, 1, 0),
+		Position = UDim2.fromOffset(12, 0),
+		BackgroundTransparency = 1,
+		Text = text,
+		TextColor3 = Theme.Text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, row)
+
+	local _, render = buildPill(row, -58, 46, 26, 20, state, 42)
+
+	local hit = make("TextButton", {
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "",
+	}, row)
+	hit.MouseButton1Click:Connect(function()
+		state = not state
+		render(state)
+		if callback then
+			task.spawn(callback, state)
+		end
+	end)
+
+	return {
+		Set = function(_, newState)
+			newState = newState and true or false
+			if state == newState then return end
+			state = newState
+			render(state)
+			if callback then
+				task.spawn(callback, state)
+			end
+		end,
+		Get = function()
+			return state
+		end,
+	}
+end
+
+function Tab:AddSlider(text, min, max, default, callback)
+	local row = self:_row(58)
+	local value = math.clamp(default or min, min, max)
+
+	make("TextLabel", {
+		Size = UDim2.new(1, -80, 0, 24),
+		Position = UDim2.fromOffset(12, 5),
+		BackgroundTransparency = 1,
+		Text = text,
+		TextColor3 = Theme.Text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, row)
+
+	local chip = make("Frame", {
+		Size = UDim2.fromOffset(44, 22),
+		Position = UDim2.new(1, -54, 0, 6),
+		BackgroundColor3 = Theme.Bg,
+		BorderSizePixel = 0,
+	}, row)
+	round(chip, 6)
+	local valueLabel = make("TextLabel", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		Text = tostring(value),
+		TextColor3 = Theme.Text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+	}, chip)
+
+	local track = make("Frame", {
+		Size = UDim2.new(1, -24, 0, 6),
+		Position = UDim2.new(0, 12, 1, -18),
+		BackgroundColor3 = Theme.Off,
+		BorderSizePixel = 0,
+	}, row)
+	round(track, 3)
+
+	local startAlpha = (value - min) / (max - min)
+	local fill = make("Frame", {
+		Size = UDim2.new(startAlpha, 0, 1, 0),
+		BackgroundColor3 = Theme.Accent,
+		BorderSizePixel = 0,
+	}, track)
+	round(fill, 3)
+	make("UIGradient", {
+		Color = ColorSequence.new(Theme.AccentDim, Theme.Accent),
+	}, fill)
+
+	local knob = make("Frame", {
+		Size = UDim2.fromOffset(16, 16),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(startAlpha, 0, 0.5, 0),
+		BackgroundColor3 = Theme.Text,
+		BorderSizePixel = 0,
+		ZIndex = 2,
+	}, track)
+	round(knob)
+
+	-- force fires the callback even when the value is unchanged, so
+	-- Load Config can re-apply a setting the game reset (e.g. respawn)
+	local function setFromAlpha(alpha, animTime, force)
+		alpha = math.clamp(alpha, 0, 1)
+		local newValue = math.floor(min + alpha * (max - min) + 0.5)
+		local snapped = (newValue - min) / (max - min)
+		tween(fill, animTime, { Size = UDim2.new(snapped, 0, 1, 0) }, Enum.EasingStyle.Quad)
+		tween(knob, animTime, { Position = UDim2.new(snapped, 0, 0.5, 0) }, Enum.EasingStyle.Quad)
+		if newValue ~= value or force then
+			value = newValue
+			valueLabel.Text = tostring(value)
+			if callback then
+				task.spawn(callback, value)
+			end
+		end
+	end
+
+	local sliding = false
+	local slideInput
+	local pendingInput, pendingStart
+
+	local function alphaFromInput(input)
+		return (input.Position.X - track.AbsolutePosition.X) / track.AbsoluteSize.X
+	end
+
+	local function engage(input)
+		sliding = true
+		slideInput = input
+		tween(knob, 0.15, { Size = UDim2.fromOffset(20, 20) })
+		setFromAlpha(alphaFromInput(input), 0.1)
+	end
+
+	local hit = make("TextButton", {
+		Size = UDim2.new(1, 0, 0, 36),
+		Position = UDim2.new(0, 0, 1, -36),
+		BackgroundTransparency = 1,
+		Text = "",
+	}, row)
+	hit.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			engage(input)
+		elseif input.UserInputType == Enum.UserInputType.Touch then
+			-- wait for horizontal intent so scrolling the tab with a
+			-- finger over a slider row doesn't drag the slider
+			pendingInput = input
+			pendingStart = input.Position
+		end
+	end)
+	table.insert(self.Menu._conns, UserInputService.InputChanged:Connect(function(input)
+		if pendingInput and input == pendingInput then
+			local d = input.Position - pendingStart
+			if math.abs(d.X) > 8 and math.abs(d.X) > math.abs(d.Y) then
+				pendingInput = nil
+				engage(input)
+			elseif math.abs(d.Y) > 8 then
+				pendingInput = nil
+			end
+		elseif sliding and isMove(input) and sameDrag(slideInput, input) then
+			setFromAlpha(alphaFromInput(input), 0.06)
+		end
+	end))
+	table.insert(self.Menu._conns, UserInputService.InputEnded:Connect(function(input)
+		if pendingInput and input == pendingInput then
+			-- a still tap on the track sets the value directly
+			pendingInput = nil
+			setFromAlpha(alphaFromInput(input), 0.15)
+		end
+		if sliding and isPress(input) and sameDrag(slideInput, input) then
+			sliding = false
+			slideInput = nil
+			tween(knob, 0.2, { Size = UDim2.fromOffset(16, 16) })
+		end
+	end))
+
+	return {
+		Set = function(_, newValue)
+			setFromAlpha((math.clamp(newValue, min, max) - min) / (max - min), 0.2, true)
+		end,
+		Get = function()
+			return value
+		end,
+	}
+end
+
+function Tab:AddTextbox(text, placeholder, callback)
+	local row = self:_row(42)
+
+	make("TextLabel", {
+		Size = UDim2.new(1, -160, 1, 0),
+		Position = UDim2.fromOffset(12, 0),
+		BackgroundTransparency = 1,
+		Text = text,
+		TextColor3 = Theme.Text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, row)
+
+	local boxHolder = make("Frame", {
+		Size = UDim2.fromOffset(130, 28),
+		Position = UDim2.new(1, -140, 0.5, -14),
+		BackgroundColor3 = Theme.Bg,
+		BorderSizePixel = 0,
+	}, row)
+	round(boxHolder, 6)
+	edge(boxHolder, 0.9)
+
+	local box = make("TextBox", {
+		Size = UDim2.new(1, -16, 1, 0),
+		Position = UDim2.fromOffset(8, 0),
+		BackgroundTransparency = 1,
+		Text = "",
+		PlaceholderText = placeholder or "",
+		PlaceholderColor3 = Theme.SubText,
+		TextColor3 = Theme.Text,
+		Font = Enum.Font.Gotham,
+		TextSize = 13,
+		ClearTextOnFocus = false,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, boxHolder)
+
+	box.FocusLost:Connect(function()
+		if callback then
+			task.spawn(callback, box.Text)
+		end
+	end)
+
+	return {
+		Get = function()
+			return box.Text
+		end,
+		Set = function(_, newText)
+			box.Text = tostring(newText or "")
+		end,
+	}
+end
+
+-- expanding dropdown; options can be a table or a function returning one
+function Tab:AddDropdown(text, options, default, callback)
+	local HEADER = 42
+	local row = self:_row(HEADER)
+	row.ClipsDescendants = true
+	local value = default
+	local open = false
+
+	make("TextLabel", {
+		Size = UDim2.new(1, -150, 0, HEADER),
+		Position = UDim2.fromOffset(12, 0),
+		BackgroundTransparency = 1,
+		Text = text,
+		TextColor3 = Theme.Text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, row)
+
+	local chip = make("Frame", {
+		Size = UDim2.fromOffset(126, 28),
+		Position = UDim2.new(1, -136, 0, 7),
+		BackgroundColor3 = Theme.Bg,
+		BorderSizePixel = 0,
+	}, row)
+	round(chip, 6)
+	local valueLabel = make("TextLabel", {
+		Size = UDim2.new(1, -30, 1, 0),
+		Position = UDim2.fromOffset(8, 0),
+		BackgroundTransparency = 1,
+		Text = value and tostring(value) or "...",
+		TextColor3 = Theme.Text,
+		Font = Enum.Font.Gotham,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, chip)
+	local arrowBox = make("Frame", {
+		Size = UDim2.fromOffset(20, 28),
+		Position = UDim2.new(1, -22, 0, 0),
+		BackgroundTransparency = 1,
+	}, chip)
+	local arrow = chevron(arrowBox, 12, Theme.SubText)
+	arrow.Position = UDim2.fromScale(0.5, 0.5)
+
+	local holder = make("ScrollingFrame", {
+		Size = UDim2.new(1, -24, 0, 0),
+		Position = UDim2.fromOffset(12, HEADER + 2),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = Theme.Off,
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	}, row)
+	local holderLayout = make("UIListLayout", {
+		Padding = UDim.new(0, 4),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, holder)
+
+	local function resolveOptions()
+		if type(options) == "function" then
+			local ok, result = pcall(options)
+			return (ok and type(result) == "table") and result or {}
+		end
+		return options or {}
+	end
+
+	local function close()
+		open = false
+		tween(arrow, 0.25, { Rotation = 0 })
+		tween(row, 0.3, { Size = UDim2.new(1, 0, 0, HEADER) })
+	end
+
+	local function choose(opt)
+		value = opt
+		valueLabel.Text = tostring(opt)
+		if callback then
+			task.spawn(callback, opt)
+		end
+		close()
+	end
+
+	local function rebuild()
+		for _, child in ipairs(holder:GetChildren()) do
+			if child:IsA("TextButton") then
+				child:Destroy()
+			end
+		end
+		local opts = resolveOptions()
+		for i, opt in ipairs(opts) do
+			local optBtn = make("TextButton", {
+				Size = UDim2.new(1, -6, 0, 30),
+				BackgroundColor3 = Theme.Bg,
+				Text = tostring(opt),
+				TextColor3 = tostring(opt) == tostring(value) and Theme.Accent or Theme.Text,
+				Font = Enum.Font.Gotham,
+				TextSize = 13,
+				AutoButtonColor = false,
+				LayoutOrder = i,
+			}, holder)
+			round(optBtn, 6)
+			optBtn.MouseEnter:Connect(function()
+				tween(optBtn, 0.1, { BackgroundColor3 = Theme.Hover })
+			end)
+			optBtn.MouseLeave:Connect(function()
+				tween(optBtn, 0.1, { BackgroundColor3 = Theme.Bg })
+			end)
+			optBtn.MouseButton1Click:Connect(function()
+				choose(opt)
+			end)
+		end
+		return #opts
+	end
+
+	local hit = make("TextButton", {
+		Size = UDim2.new(1, 0, 0, HEADER),
+		BackgroundTransparency = 1,
+		Text = "",
+	}, row)
+	hit.MouseButton1Click:Connect(function()
+		if open then
+			close()
+			return
+		end
+		open = true
+		local count = rebuild()
+		local listH = math.min(count * 34, 140)
+		holder.Size = UDim2.new(1, -24, 0, listH)
+		tween(arrow, 0.25, { Rotation = 180 })
+		tween(row, 0.3, { Size = UDim2.new(1, 0, 0, HEADER + 6 + listH + 6) })
+	end)
+
+	return {
+		Get = function()
+			return value
+		end,
+		Set = function(_, newValue)
+			value = newValue
+			valueLabel.Text = tostring(newValue)
+		end,
+	}
+end
+
+-- toggle with an expandable config panel (the "arrow" rows)
+function Tab:AddToggleConfig(text, default, callback)
+	local HEADER = 42
+	local ROW_H = 38
+	local row = self:_row(HEADER)
+	row.ClipsDescendants = true
+	local state = default and true or false
+	local expanded = false
+	local count = 0
+
+	make("TextLabel", {
+		Size = UDim2.new(1, -140, 0, HEADER),
+		Position = UDim2.fromOffset(12, 0),
+		BackgroundTransparency = 1,
+		Text = text,
+		TextColor3 = Theme.Text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, row)
+
+	local _, render = buildPill(row, -58, 46, 26, 20, state, HEADER)
+
+	local hit = make("TextButton", {
+		Size = UDim2.new(1, -110, 0, HEADER),
+		BackgroundTransparency = 1,
+		Text = "",
+	}, row)
+	local pillHit = make("TextButton", {
+		Size = UDim2.fromOffset(56, HEADER),
+		Position = UDim2.new(1, -62, 0, 0),
+		BackgroundTransparency = 1,
+		Text = "",
+		ZIndex = 2,
+	}, row)
+
+	local arrow = make("TextButton", {
+		Size = UDim2.fromOffset(30, 30),
+		Position = UDim2.new(1, -98, 0, 6),
+		BackgroundColor3 = Theme.Bg,
+		Text = "",
+		AutoButtonColor = false,
+		ZIndex = 3,
+	}, row)
+	round(arrow, 8)
+	local arrowGlyph = chevron(arrow, 14, Theme.SubText, 5)
+	arrowGlyph.Position = UDim2.fromScale(0.5, 0.5)
+
+	local function fireToggle()
+		state = not state
+		render(state)
+		if callback then
+			task.spawn(callback, state)
+		end
+	end
+	hit.MouseButton1Click:Connect(fireToggle)
+	pillHit.MouseButton1Click:Connect(fireToggle)
+
+	local function setExpanded(e)
+		expanded = e
+		local target = e and (HEADER + count * ROW_H + 8) or HEADER
+		tween(arrow, 0.25, { Rotation = e and 180 or 0 })
+		tween(row, 0.3, { Size = UDim2.new(1, 0, 0, target) })
+	end
+	arrow.MouseButton1Click:Connect(function()
+		setExpanded(not expanded)
+	end)
+
+	local group = {}
+	local menuRef = self.Menu
+
+	group.Toggle = {
+		Set = function(_, newState)
+			newState = newState and true or false
+			if state == newState then return end
+			state = newState
+			render(state)
+			if callback then
+				task.spawn(callback, state)
+			end
+		end,
+		Get = function()
+			return state
+		end,
+	}
+
+	-- adds a sub-row: [name] [color swatch] [mini toggle], bound to entry
+	-- where entry = { Enabled = bool, Color = Color3 }
+	group.Add = function(name, entry)
+		count = count + 1
+		local y = HEADER + (count - 1) * ROW_H + 2
+
+		local sub = make("Frame", {
+			Size = UDim2.new(1, -20, 0, ROW_H - 4),
+			Position = UDim2.fromOffset(10, y),
+			BackgroundColor3 = Theme.Bg,
+			BackgroundTransparency = 0.35,
+			BorderSizePixel = 0,
+		}, row)
+		round(sub, 6)
+
+		make("TextLabel", {
+			Size = UDim2.new(1, -110, 1, 0),
+			Position = UDim2.fromOffset(10, 0),
+			BackgroundTransparency = 1,
+			Text = name,
+			TextColor3 = Theme.SubText,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 13,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, sub)
+
+		local swatch = make("TextButton", {
+			Size = UDim2.fromOffset(30, 20),
+			Position = UDim2.new(1, -88, 0.5, -10),
+			BackgroundColor3 = entry.Color,
+			Text = "",
+			AutoButtonColor = false,
+			BorderSizePixel = 0,
+		}, sub)
+		round(swatch, 6)
+		edge(swatch, 0.6)
+		swatch.MouseButton1Click:Connect(function()
+			menuRef:PickColor(entry.Color, function(c)
+				entry.Color = c
+				swatch.BackgroundColor3 = c
+			end)
+		end)
+
+		local miniTrack, renderMini = buildPill(sub, -48, 40, 22, 16, entry.Enabled, ROW_H - 4)
+		local miniHit = make("TextButton", {
+			Size = UDim2.fromOffset(48, ROW_H - 4),
+			Position = UDim2.new(1, -50, 0, 0),
+			BackgroundTransparency = 1,
+			Text = "",
+			ZIndex = 2,
+		}, sub)
+		miniHit.MouseButton1Click:Connect(function()
+			entry.Enabled = not entry.Enabled
+			renderMini(entry.Enabled)
+		end)
+
+		if expanded then
+			setExpanded(true)
+		end
+
+		return {
+			Sync = function()
+				swatch.BackgroundColor3 = entry.Color
+				renderMini(entry.Enabled)
+			end,
+		}
+	end
+
+	return group
+end
+
+-- ============================ features ============================
+-- Client-side, own character only (tpua moves unanchored world parts).
+
+local LocalPlayer = Players.LocalPlayer
+
+-- ------------------------------ fly ------------------------------
+
+local flySpeed = 60
+local flyEnabled = false
+local flyVel, flyGyro, flyLoop
+
+local function stopFly()
+	if flyLoop then
+		flyLoop:Disconnect()
+		flyLoop = nil
+	end
+	if flyVel then
+		flyVel:Destroy()
+		flyVel = nil
+	end
+	if flyGyro then
+		flyGyro:Destroy()
+		flyGyro = nil
+	end
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.PlatformStand = false
+	end
+end
+
+local function startFly()
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (hrp and hum) then return end
+	stopFly()
+
+	flyVel = Instance.new("BodyVelocity")
+	flyVel.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+	flyVel.Velocity = Vector3.zero
+	flyVel.Parent = hrp
+
+	flyGyro = Instance.new("BodyGyro")
+	flyGyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+	flyGyro.P = 9e4
+	flyGyro.CFrame = hrp.CFrame
+	flyGyro.Parent = hrp
+
+	hum.PlatformStand = true
+
+	flyLoop = RunService.Heartbeat:Connect(function()
+		if not (hrp.Parent and flyVel and flyGyro) then return end
+		local cam = workspace.CurrentCamera
+		if not cam then return end
+
+		-- joystick/WASD made camera-relative with pitch, so on mobile
+		-- looking up and pushing forward climbs; Space/Ctrl work on PC
+		local vel = Vector3.zero
+		local move = hum.MoveDirection
+		if move.Magnitude > 0 then
+			local look, right = cam.CFrame.LookVector, cam.CFrame.RightVector
+			local flatLook = Vector3.new(look.X, 0, look.Z)
+			local flatRight = Vector3.new(right.X, 0, right.Z)
+			local f = flatLook.Magnitude > 0.001 and move:Dot(flatLook.Unit) or 0
+			local r = flatRight.Magnitude > 0.001 and move:Dot(flatRight.Unit) or 0
+			vel = (look * f + right * r) * flySpeed
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.Space) or hum.Jump then
+			vel = vel + Vector3.new(0, flySpeed, 0)
+		elseif UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+			vel = vel - Vector3.new(0, flySpeed, 0)
+		end
+
+		flyVel.Velocity = vel
+		flyGyro.CFrame = cam.CFrame.Rotation + hrp.Position
+	end)
+end
+
+-- ------------------------ walkspeed / jump ------------------------
+-- stored here so respawns can re-apply them (a new Humanoid resets
+-- to game defaults while the sliders keep showing the old value)
+
+local walkSpeedValue = 16
+local jumpPowerValue = 50
+
+local function setWalkSpeed(v)
+	walkSpeedValue = v
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.WalkSpeed = v
+	end
+end
+
+local function setJumpPower(v)
+	jumpPowerValue = v
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.UseJumpPower = true
+		hum.JumpPower = v
+	end
+end
+
+-- ----------------------------- noclip -----------------------------
+-- driven only by the user toggle now (fling no longer noclips — that
+-- was what dropped the player through the floor and out of the map)
+
+local noclipUser = false
+local noclipLoop
+local noclipSaved = {}
+
+local function updateNoclip()
+	local want = noclipUser
+	if want and not noclipLoop then
+		noclipLoop = RunService.Stepped:Connect(function()
+			local char = LocalPlayer.Character
+			if not char then return end
+			for _, part in ipairs(char:GetDescendants()) do
+				if part:IsA("BasePart") and part.CanCollide then
+					noclipSaved[part] = true
+					part.CanCollide = false
+				end
+			end
+		end)
+	elseif not want and noclipLoop then
+		noclipLoop:Disconnect()
+		noclipLoop = nil
+		for part in pairs(noclipSaved) do
+			if part.Parent then
+				part.CanCollide = true
+			end
+		end
+		table.clear(noclipSaved)
+	end
+end
+
+-- ------------------------------ fling ------------------------------
+-- Spin fling that keeps YOU planted. Two fixes over the naive version:
+--   1. NO noclip — collision keeps you standing on the floor instead
+--      of sinking through it (that was the "fly out of the map" bug).
+--   2. Large FINITE density, not math.huge — infinite inertia makes the
+--      BodyAngularVelocity unable to spin the assembly at all. A heavy-
+--      but-finite body barely reacts when it flings a normal-mass player.
+-- A Heartbeat loop pins horizontal velocity to your movement and clamps
+-- vertical velocity so a stray contact can't launch you.
+
+local flingEnabled = false
+local flingSpin, flingLoop
+local flingDensity = 80
+
+local function stopFling()
+	if flingLoop then
+		flingLoop:Disconnect()
+		flingLoop = nil
+	end
+	if flingSpin then
+		flingSpin:Destroy()
+		flingSpin = nil
+	end
+	local char = LocalPlayer.Character
+	if char then
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part.CustomPhysicalProperties = nil
+			end
+		end
+		local hrp = char:FindFirstChild("HumanoidRootPart")
+		if hrp then
+			hrp.AssemblyAngularVelocity = Vector3.zero
+			hrp.AssemblyLinearVelocity = Vector3.zero
+		end
+	end
+end
+
+local function startFling()
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (hrp and hum) then return end
+	if flingSpin then
+		flingSpin:Destroy()
+		flingSpin = nil
+	end
+	if flingLoop then
+		flingLoop:Disconnect()
+		flingLoop = nil
+	end
+
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.CustomPhysicalProperties = PhysicalProperties.new(flingDensity, 0.3, 0, 1, 1)
+		end
+	end
+
+	flingSpin = Instance.new("BodyAngularVelocity")
+	flingSpin.AngularVelocity = Vector3.new(0, 25000, 0)
+	flingSpin.MaxTorque = Vector3.new(0, 1e9, 0)
+	flingSpin.P = 2e4
+	flingSpin.Parent = hrp
+
+	flingLoop = RunService.Heartbeat:Connect(function()
+		if not hrp.Parent then return end
+		local v = hrp.AssemblyLinearVelocity
+		local move = hum.MoveDirection * math.max(hum.WalkSpeed, 16)
+		-- keep your own horizontal motion under control, never launch up
+		hrp.AssemblyLinearVelocity = Vector3.new(move.X, math.clamp(v.Y, -80, 5), move.Z)
+	end)
+end
+
+-- ---------------------------- teleport ----------------------------
+
+local function giveTpTool()
+	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+	local char = LocalPlayer.Character
+	if not backpack then return end
+	if backpack:FindFirstChild("TP Tool") or (char and char:FindFirstChild("TP Tool")) then
+		return
+	end
+
+	local tool = Instance.new("Tool")
+	tool.Name = "TP Tool"
+	tool.RequiresHandle = false
+	tool.ToolTip = "Click / tap where you want to teleport"
+	tool.Activated:Connect(function()
+		local c = LocalPlayer.Character
+		local hrp = c and c:FindFirstChild("HumanoidRootPart")
+		local mouse = LocalPlayer:GetMouse()
+		if hrp and mouse.Hit then
+			hrp.CFrame = CFrame.new(mouse.Hit.Position + Vector3.new(0, 3, 0))
+		end
+	end)
+	tool.Parent = backpack
+end
+
+-- tpua target selection
+local tpuaTargetName = "Me"
+
+local function playerOptions()
+	local opts = { "Me" }
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			table.insert(opts, plr.Name)
+		end
+	end
+	return opts
+end
+
+-- tpua (IY's tpunanchored): send every unanchored workspace part to
+-- the selected target
+local function tpUnanchored()
+	local targetChar
+	if tpuaTargetName ~= "Me" then
+		local plr = Players:FindFirstChild(tpuaTargetName)
+		targetChar = plr and plr.Character
+	end
+	if not targetChar then
+		targetChar = LocalPlayer.Character
+	end
+	local targetHrp = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
+	if not targetHrp then return end
+
+	local characters = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr.Character then
+			table.insert(characters, plr.Character)
+		end
+	end
+
+	local target = targetHrp.CFrame
+	for _, part in ipairs(workspace:GetDescendants()) do
+		if part:IsA("BasePart") and not part.Anchored then
+			local inCharacter = false
+			for _, c in ipairs(characters) do
+				if part:IsDescendantOf(c) then
+					inCharacter = true
+					break
+				end
+			end
+			if not inCharacter then
+				part.CFrame = target
+				part.AssemblyLinearVelocity = Vector3.zero
+			end
+		end
+	end
+end
+
+-- --------------------------- drawing ----------------------------
+-- executor Drawing library, for genuinely thin (0.5px) lines and the
+-- aimbot FOV circle. Wrapped so the script still loads if it is absent.
+
+local drawingLib
+pcall(function() drawingLib = Drawing end)
+local drawingOK = drawingLib ~= nil and typeof(drawingLib.new) == "function"
+
+local function newDrawing(kind, props)
+	if not drawingOK then return nil end
+	local ok, obj = pcall(function() return drawingLib.new(kind) end)
+	if not ok or not obj then return nil end
+	if props then
+		for k, v in pairs(props) do
+			pcall(function() obj[k] = v end)
+		end
+	end
+	return obj
+end
+
+-- Drawing.Transparency is inverted vs GUI (1 = opaque)
+
+-- ------------------------------ esp ------------------------------
+
+local espParts = {
+	Box     = { Enabled = true,  Color = Color3.fromRGB(255, 255, 255) },
+	Shader  = { Enabled = false, Color = Color3.fromRGB(140, 150, 255) },
+	Outline = { Enabled = true,  Color = Color3.fromRGB(10, 10, 10) },
+	Health  = { Enabled = true,  Color = Color3.fromRGB(90, 220, 120) },
+	Tracer  = { Enabled = false, Color = Color3.fromRGB(255, 255, 255) },
+}
+local ESP_ORDER = { "Box", "Shader", "Outline", "Health", "Tracer" }
+
+local espEnabled = false
+local espGui, espLoop
+local espObjects = {}
+
+local function ensureEspGui()
+	if espGui and espGui.Parent then return end
+	espGui = make("ScreenGui", {
+		Name = "SmoothMenuEsp",
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		DisplayOrder = 998,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	}, getGuiParent())
+end
+
+local function destroyEspFor(plr)
+	local o = espObjects[plr]
+	if o then
+		if o.TracerLine then
+			pcall(function() o.TracerLine:Remove() end)
+		end
+		o.Holder:Destroy()
+		espObjects[plr] = nil
+	end
+end
+
+local function hideTracer(o)
+	if o.TracerLine then
+		o.TracerLine.Visible = false
+	elseif o.TracerFrame then
+		o.TracerFrame.Visible = false
+	end
+end
+
+local function espFor(plr)
+	local o = espObjects[plr]
+	if o and o.Holder.Parent then return o end
+
+	local holder = make("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+	}, espGui)
+
+	local boxOut = make("Frame", {
+		BackgroundTransparency = 1,
+		Visible = false,
+		ZIndex = 2,
+	}, holder)
+	local boxOutStroke = make("UIStroke", { Thickness = 3, Color = espParts.Outline.Color }, boxOut)
+
+	local box = make("Frame", {
+		BackgroundTransparency = 1,
+		Visible = false,
+		ZIndex = 3,
+	}, holder)
+	local boxStroke = make("UIStroke", { Thickness = 1, Color = espParts.Box.Color }, box)
+
+	local healthBack = make("Frame", {
+		BackgroundColor3 = Color3.fromRGB(18, 18, 22),
+		BorderSizePixel = 0,
+		Visible = false,
+		ZIndex = 2,
+	}, holder)
+	local healthFill = make("Frame", {
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 0, 1, 0),
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundColor3 = espParts.Health.Color,
+		BorderSizePixel = 0,
+		ZIndex = 3,
+	}, healthBack)
+
+	-- 0.5px tracer via the Drawing library; thin GUI-frame fallback
+	local tracerLine = newDrawing("Line", {
+		Thickness = 0.5,
+		Transparency = 1,
+		Color = espParts.Tracer.Color,
+		Visible = false,
+	})
+	local tracerFrame
+	if not tracerLine then
+		tracerFrame = make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Size = UDim2.fromOffset(0, 1),
+			BackgroundColor3 = espParts.Tracer.Color,
+			BorderSizePixel = 0,
+			Visible = false,
+			ZIndex = 1,
+		}, holder)
+	end
+
+	local highlight = make("Highlight", {
+		FillTransparency = 0.5,
+		OutlineTransparency = 1,
+		DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+		Enabled = false,
+	}, holder)
+
+	o = {
+		Holder = holder,
+		BoxOut = boxOut, BoxOutStroke = boxOutStroke,
+		Box = box, BoxStroke = boxStroke,
+		HealthBack = healthBack, HealthFill = healthFill,
+		TracerLine = tracerLine, TracerFrame = tracerFrame,
+		Highlight = highlight,
+	}
+	espObjects[plr] = o
+	return o
+end
+
+local function updateHighlight(o, char)
+	local wantFill = espParts.Shader.Enabled
+	local wantOutline = espParts.Outline.Enabled
+	local want = (wantFill or wantOutline) and char ~= nil
+	o.Highlight.Enabled = want
+	if want then
+		if o.Highlight.Adornee ~= char then
+			o.Highlight.Adornee = char
+		end
+		o.Highlight.FillColor = espParts.Shader.Color
+		o.Highlight.FillTransparency = wantFill and 0.5 or 1
+		o.Highlight.OutlineColor = espParts.Outline.Color
+		o.Highlight.OutlineTransparency = wantOutline and 0 or 1
+	end
+end
+
+local function espStep()
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	local vp = cam.ViewportSize
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			local o = espFor(plr)
+			local char = plr.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local alive = hrp and hum and hum.Health > 0
+			local drawn = false
+
+			if alive then
+				local pos, onScreen = cam:WorldToViewportPoint(hrp.Position)
+				if onScreen and pos.Z > 0 then
+					drawn = true
+					local top = cam:WorldToViewportPoint(hrp.Position + Vector3.new(0, 3, 0))
+					local bot = cam:WorldToViewportPoint(hrp.Position - Vector3.new(0, 3.5, 0))
+					local y1 = math.min(top.Y, bot.Y)
+					local h = math.max(math.abs(bot.Y - top.Y), 8)
+					local w = math.max(h * 0.6, 6)
+					local x = pos.X - w / 2
+
+					local showBox = espParts.Box.Enabled
+					o.Box.Visible = showBox
+					o.BoxOut.Visible = showBox and espParts.Outline.Enabled
+					if showBox then
+						o.Box.Position = UDim2.fromOffset(x, y1)
+						o.Box.Size = UDim2.fromOffset(w, h)
+						o.BoxStroke.Color = espParts.Box.Color
+						if o.BoxOut.Visible then
+							o.BoxOut.Position = o.Box.Position
+							o.BoxOut.Size = o.Box.Size
+							o.BoxOutStroke.Color = espParts.Outline.Color
+						end
+					end
+
+					o.HealthBack.Visible = espParts.Health.Enabled
+					if espParts.Health.Enabled then
+						o.HealthBack.Position = UDim2.fromOffset(x - 8, y1)
+						o.HealthBack.Size = UDim2.fromOffset(4, h)
+						local frac = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+						o.HealthFill.Size = UDim2.new(1, 0, frac, 0)
+						o.HealthFill.BackgroundColor3 = espParts.Health.Color
+					end
+
+					if espParts.Tracer.Enabled then
+						local fromP = Vector2.new(vp.X / 2, vp.Y)
+						local toP = Vector2.new(pos.X, y1 + h)
+						if o.TracerLine then
+							o.TracerLine.Visible = true
+							o.TracerLine.From = fromP
+							o.TracerLine.To = toP
+							o.TracerLine.Color = espParts.Tracer.Color
+						elseif o.TracerFrame then
+							local diff = toP - fromP
+							o.TracerFrame.Visible = true
+							o.TracerFrame.Position =
+								UDim2.fromOffset((fromP.X + toP.X) / 2, (fromP.Y + toP.Y) / 2)
+							o.TracerFrame.Size = UDim2.fromOffset(diff.Magnitude, 1)
+							o.TracerFrame.Rotation = math.deg(math.atan2(diff.Y, diff.X))
+							o.TracerFrame.BackgroundColor3 = espParts.Tracer.Color
+						end
+					else
+						hideTracer(o)
+					end
+				end
+			end
+
+			if not drawn then
+				o.Box.Visible = false
+				o.BoxOut.Visible = false
+				o.HealthBack.Visible = false
+				hideTracer(o)
+			end
+			-- highlight shows through walls even when offscreen
+			updateHighlight(o, alive and char or nil)
+		end
+	end
+end
+
+local function setEsp(on)
+	espEnabled = on
+	if on then
+		ensureEspGui()
+		if not espLoop then
+			espLoop = RunService.RenderStepped:Connect(espStep)
+		end
+	else
+		if espLoop then
+			espLoop:Disconnect()
+			espLoop = nil
+		end
+		for plr in pairs(espObjects) do
+			destroyEspFor(plr)
+		end
+	end
+end
+
+Players.PlayerRemoving:Connect(destroyEspFor)
+
+-- ----------------------------- aimbot -----------------------------
+-- FOV-gated aim assist. Active whenever enabled: it only engages a
+-- target inside the FOV circle, so you steer aim by pointing near
+-- someone (no hold-button needed — friendly on mobile). With the FOV
+-- circle off it locks the closest player to the crosshair on screen.
+
+local aimbotEnabled = false
+local aimFovOn = true
+local aimFovRadius = 120
+local aimWallCheck = true
+local aimTeamCheck = true
+local aimSmoothness = 10
+local aimColor = Color3.fromRGB(140, 150, 255)
+
+local aimLoop, fovCircle
+
+local function ensureCircle()
+	if fovCircle then return end
+	fovCircle = newDrawing("Circle", {
+		Thickness = 0.5,
+		NumSides = 64,
+		Radius = aimFovRadius,
+		Filled = false,
+		Transparency = 1,
+		Color = aimColor,
+		Visible = false,
+	})
+end
+
+local function aimVisible(char, head, cam)
+	local origin = cam.CFrame.Position
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { LocalPlayer.Character, cam }
+	local res = workspace:Raycast(origin, head.Position - origin, params)
+	if not res then return true end
+	return res.Instance:IsDescendantOf(char)
+end
+
+local function getAimTarget(cam, center)
+	local best, bestDist
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			local teammate = aimTeamCheck and LocalPlayer.Team ~= nil
+				and plr.Team == LocalPlayer.Team
+			if not teammate then
+				local char = plr.Character
+				local head = char and (char:FindFirstChild("Head")
+					or char:FindFirstChild("HumanoidRootPart"))
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				if head and hum and hum.Health > 0 then
+					local sp, onScreen = cam:WorldToViewportPoint(head.Position)
+					if onScreen and sp.Z > 0 then
+						local dist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+						if (not aimFovOn) or dist <= aimFovRadius then
+							if (not aimWallCheck) or aimVisible(char, head, cam) then
+								if not best or dist < bestDist then
+									best = head
+									bestDist = dist
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
+local function aimStep(dt)
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	local vp = cam.ViewportSize
+	local center = Vector2.new(vp.X / 2, vp.Y / 2)
+
+	if fovCircle then
+		fovCircle.Radius = aimFovRadius
+		fovCircle.Position = center
+		fovCircle.Color = aimColor
+		fovCircle.Visible = aimFovOn
+	end
+
+	local head = getAimTarget(cam, center)
+	if not head then return end
+
+	local aimCF = CFrame.new(cam.CFrame.Position, head.Position)
+	-- higher smoothness → slower lerp; dt-based so it's framerate-independent
+	local speed = 60 / math.max(aimSmoothness, 1)
+	cam.CFrame = cam.CFrame:Lerp(aimCF, 1 - math.exp(-dt * speed))
+end
+
+local function setAimbot(on)
+	aimbotEnabled = on
+	if on then
+		ensureCircle()
+		if not aimLoop then
+			aimLoop = RunService.RenderStepped:Connect(aimStep)
+		end
+	else
+		if aimLoop then
+			aimLoop:Disconnect()
+			aimLoop = nil
+		end
+		if fovCircle then
+			fovCircle.Visible = false
+		end
+	end
+end
+
+-- keep toggled features alive and drop stale noclip refs across respawns
+LocalPlayer.CharacterAdded:Connect(function(char)
+	table.clear(noclipSaved)
+	local hum = char:WaitForChild("Humanoid", 10)
+	if hum then
+		-- only touch stats the user actually changed from the defaults
+		if walkSpeedValue ~= 16 then
+			hum.WalkSpeed = walkSpeedValue
+		end
+		if jumpPowerValue ~= 50 then
+			hum.UseJumpPower = true
+			hum.JumpPower = jumpPowerValue
+		end
+	end
+	if flyEnabled or flingEnabled then
+		char:WaitForChild("HumanoidRootPart", 10)
+		task.wait(0.15)
+		if flyEnabled then
+			startFly()
+		end
+		if flingEnabled then
+			startFling()
+		end
+	end
+end)
+
+-- ---------------------------- configs ----------------------------
+
+local CONFIG_FOLDER = "SmoothMenu"
+local canFiles = typeof(writefile) == "function"
+	and typeof(readfile) == "function"
+	and typeof(listfiles) == "function"
+	and typeof(isfolder) == "function"
+	and typeof(makefolder) == "function"
+	and typeof(isfile) == "function"
+
+-- in-memory fallback (survives re-execution while injected via getgenv)
+local memConfigs = {}
+if typeof(getgenv) == "function" then
+	local env = getgenv()
+	env.SmoothMenuConfigs = env.SmoothMenuConfigs or {}
+	memConfigs = env.SmoothMenuConfigs
+end
+
+local function sanitizeName(name)
+	name = tostring(name or ""):gsub("[^%w%-_ ]", "")
+	name = name:gsub("^%s+", ""):gsub("%s+$", "")
+	return name
+end
+
+local function listConfigs()
+	local names = {}
+	if canFiles then
+		pcall(function()
+			if isfolder(CONFIG_FOLDER) then
+				for _, path in ipairs(listfiles(CONFIG_FOLDER)) do
+					local name = tostring(path):match("([^/\\]+)%.json$")
+					if name then
+						table.insert(names, name)
+					end
+				end
+			end
+		end)
+	else
+		for name in pairs(memConfigs) do
+			table.insert(names, name)
+		end
+	end
+	table.sort(names)
+	return names
+end
+
+local function writeConfig(name, json)
+	if canFiles then
+		local ok, err = pcall(function()
+			if not isfolder(CONFIG_FOLDER) then
+				makefolder(CONFIG_FOLDER)
+			end
+			writefile(CONFIG_FOLDER .. "/" .. name .. ".json", json)
+		end)
+		return ok, err
+	end
+	memConfigs[name] = json
+	return true
+end
+
+local function readConfig(name)
+	if canFiles then
+		local ok, json = pcall(function()
+			local path = CONFIG_FOLDER .. "/" .. name .. ".json"
+			if isfile(path) then
+				return readfile(path)
+			end
+			return nil
+		end)
+		return ok and json or nil
+	end
+	return memConfigs[name]
+end
+
+local function colorToTable(c)
+	return {
+		R = math.floor(c.R * 255 + 0.5),
+		G = math.floor(c.G * 255 + 0.5),
+		B = math.floor(c.B * 255 + 0.5),
+	}
+end
+
+local function tableToColor(t)
+	if type(t) ~= "table" then return nil end
+	return Color3.fromRGB(
+		math.clamp(tonumber(t.R) or 255, 0, 255),
+		math.clamp(tonumber(t.G) or 255, 0, 255),
+		math.clamp(tonumber(t.B) or 255, 0, 255)
+	)
+end
+
+-- ========================== menu setup ==========================
+
+local menu = Menu.new("Smooth Menu")
+
+-- forward-declared control handles (wired below, used by config apply)
+local flyT, flySpeedS, noclipT, walkSpeedS, jumpPowerS
+local flingT, uiScaleS, espGroup
+local aimbotT, fovOnT, fovRadiusS, wallCheckT, teamCheckT, smoothnessS
+local espSubs = {}
+
+-- ---------------------------- Player ----------------------------
+
+local playerTab = menu:AddTab("Player")
+playerTab:AddLabel("RightShift or the floating bubble toggles the menu.")
+
+playerTab:AddSection("Movement")
+flyT = playerTab:AddToggle("Fly", false, function(on)
+	flyEnabled = on
+	if on then
+		if flingT and flingT:Get() then
+			flingT:Set(false)
+		end
+		startFly()
+	else
+		stopFly()
+	end
+end)
+flySpeedS = playerTab:AddSlider("Fly Speed", 10, 300, 60, function(v)
+	flySpeed = v
+end)
+noclipT = playerTab:AddToggle("Noclip", false, function(on)
+	noclipUser = on
+	updateNoclip()
+end)
+walkSpeedS = playerTab:AddSlider("WalkSpeed", 16, 200, 16, setWalkSpeed)
+jumpPowerS = playerTab:AddSlider("JumpPower", 50, 350, 50, setJumpPower)
+
+playerTab:AddSection("Fling")
+flingT = playerTab:AddToggle("Fling", false, function(on)
+	flingEnabled = on
+	if on then
+		if flyT:Get() then
+			flyT:Set(false)
+		end
+		startFling()
+	else
+		stopFling()
+	end
+end)
+playerTab:AddLabel("Spin fling — walk into things to launch them. You stay planted; the spin can't yeet you anymore.")
+
+playerTab:AddSection("Teleport")
+playerTab:AddButton("Give TP Tool", giveTpTool)
+playerTab:AddDropdown("tpua Target", playerOptions, "Me", function(name)
+	tpuaTargetName = name
+end)
+playerTab:AddButton("TP Unanchored (tpua)", tpUnanchored)
+playerTab:AddLabel("Sends every unanchored part in the map to the selected player.")
+
+-- ---------------------------- Visuals ----------------------------
+
+local visualsTab = menu:AddTab("Visuals")
+visualsTab:AddSection("ESP")
+espGroup = visualsTab:AddToggleConfig("Player ESP", false, setEsp)
+for _, key in ipairs(ESP_ORDER) do
+	espSubs[key] = espGroup.Add(key, espParts[key])
+end
+visualsTab:AddLabel("Tap the arrow to open ESP settings. Each part has its own toggle and color — tap a swatch to open the color picker.")
+
+-- ---------------------------- Aimbot ----------------------------
+
+local aimbotTab = menu:AddTab("Aimbot")
+aimbotTab:AddSection("Aim")
+aimbotT = aimbotTab:AddToggle("Aimbot", false, setAimbot)
+smoothnessS = aimbotTab:AddSlider("Smoothness", 1, 30, 10, function(v)
+	aimSmoothness = v
+end)
+
+aimbotTab:AddSection("Targeting")
+fovOnT = aimbotTab:AddToggle("FOV Circle", true, function(on)
+	aimFovOn = on
+end)
+fovRadiusS = aimbotTab:AddSlider("FOV Radius", 30, 400, 120, function(v)
+	aimFovRadius = v
+end)
+wallCheckT = aimbotTab:AddToggle("Wall Check", true, function(on)
+	aimWallCheck = on
+end)
+teamCheckT = aimbotTab:AddToggle("Team Check", true, function(on)
+	aimTeamCheck = on
+end)
+aimbotTab:AddLabel(drawingOK
+	and "FOV Circle on: aims the closest target inside the circle. Off: locks the closest player to your crosshair."
+	or "No Drawing API on this executor — the FOV circle won't show, but aiming still works (closest to crosshair).")
+
+-- ---------------------------- Settings ----------------------------
+
+local settingsTab = menu:AddTab("Settings")
+
+settingsTab:AddSection("Interface")
+uiScaleS = settingsTab:AddSlider("UI Scale %", 70, 130, 100, function(v)
+	menu.BaseScale = v / 100
+	if menu.Open then
+		tween(menu.Scale, 0.2, { Scale = menu.BaseScale })
+	end
+end)
+
+settingsTab:AddSection("Configs")
+
+local cfgStatus -- assigned below, used by save/load
+
+local function collectConfig()
+	local esp = {}
+	for _, key in ipairs(ESP_ORDER) do
+		esp[key] = {
+			Enabled = espParts[key].Enabled,
+			Color = colorToTable(espParts[key].Color),
+		}
+	end
+	return {
+		fly = flyT:Get(),
+		flySpeed = flySpeedS:Get(),
+		noclip = noclipT:Get(),
+		walkSpeed = walkSpeedS:Get(),
+		jumpPower = jumpPowerS:Get(),
+		fling = flingT:Get(),
+		uiScale = uiScaleS:Get(),
+		espEnabled = espGroup.Toggle:Get(),
+		esp = esp,
+		aimbot = aimbotT:Get(),
+		fovOn = fovOnT:Get(),
+		fovRadius = fovRadiusS:Get(),
+		wallCheck = wallCheckT:Get(),
+		teamCheck = teamCheckT:Get(),
+		smoothness = smoothnessS:Get(),
+	}
+end
+
+local function applyConfig(cfg)
+	if type(cfg) ~= "table" then return false end
+	if type(cfg.flySpeed) == "number" then flySpeedS:Set(cfg.flySpeed) end
+	if type(cfg.walkSpeed) == "number" then walkSpeedS:Set(cfg.walkSpeed) end
+	if type(cfg.jumpPower) == "number" then jumpPowerS:Set(cfg.jumpPower) end
+	if type(cfg.uiScale) == "number" then uiScaleS:Set(cfg.uiScale) end
+	if type(cfg.fovRadius) == "number" then fovRadiusS:Set(cfg.fovRadius) end
+	if type(cfg.smoothness) == "number" then smoothnessS:Set(cfg.smoothness) end
+	noclipT:Set(cfg.noclip == true)
+	flingT:Set(cfg.fling == true)
+	flyT:Set(cfg.fly == true)
+	fovOnT:Set(cfg.fovOn ~= false)
+	wallCheckT:Set(cfg.wallCheck ~= false)
+	teamCheckT:Set(cfg.teamCheck ~= false)
+	aimbotT:Set(cfg.aimbot == true)
+	if type(cfg.esp) == "table" then
+		for _, key in ipairs(ESP_ORDER) do
+			local saved = cfg.esp[key]
+			if type(saved) == "table" then
+				espParts[key].Enabled = saved.Enabled == true
+				local color = tableToColor(saved.Color)
+				if color then
+					espParts[key].Color = color
+				end
+				espSubs[key].Sync()
+			end
+		end
+	end
+	espGroup.Toggle:Set(cfg.espEnabled == true)
+	return true
+end
+
+local cfgNameBox = settingsTab:AddTextbox("Config Name", "my-config", nil)
+local cfgDrop = settingsTab:AddDropdown("Saved Configs", listConfigs, nil, nil)
+
+settingsTab:AddButton("Save Config", function()
+	local name = sanitizeName(cfgNameBox:Get())
+	if name == "" then
+		cfgStatus:Set("Type a config name first.")
+		return
+	end
+	local ok = writeConfig(name, HttpService:JSONEncode(collectConfig()))
+	cfgStatus:Set(ok and ('Saved "' .. name .. '"') or "Save failed.")
+end)
+
+settingsTab:AddButton("Load Config", function()
+	local name = sanitizeName(cfgDrop:Get() or cfgNameBox:Get())
+	if name == "" then
+		cfgStatus:Set("Pick a saved config (or type its name).")
+		return
+	end
+	local json = readConfig(name)
+	if not json then
+		cfgStatus:Set('No config named "' .. name .. '".')
+		return
+	end
+	local ok, cfg = pcall(function()
+		return HttpService:JSONDecode(json)
+	end)
+	if ok and applyConfig(cfg) then
+		cfgStatus:Set('Loaded "' .. name .. '"')
+	else
+		cfgStatus:Set("Config file is corrupted.")
+	end
+end)
+
+cfgStatus = settingsTab:AddLabel(canFiles
+	and "Configs save to the executor's workspace folder."
+	or "No file access — configs last until you rejoin.")
+
+settingsTab:AddSection("Danger Zone")
+settingsTab:AddButton("Destroy Menu", function()
+	flyT:Set(false)
+	flingT:Set(false)
+	noclipT:Set(false)
+	espGroup.Toggle:Set(false)
+	aimbotT:Set(false)
+	if fovCircle then
+		pcall(function() fovCircle:Remove() end)
+		fovCircle = nil
+	end
+	if espGui then
+		espGui:Destroy()
+	end
+	menu:Destroy()
+end)
+
+menu:SetOpen(true)
+
+return Menu
