@@ -392,6 +392,19 @@ function Menu:_makeFloatBar()
 	edge(bar, 0.6, Theme.Accent)
 	self.FloatBar = bar
 
+	-- soft shadow behind the bar (moves with it, renders under it)
+	make("ImageLabel", {
+		Size = UDim2.new(1, 40, 1, 40),
+		Position = UDim2.fromOffset(-20, -20),
+		BackgroundTransparency = 1,
+		Image = "rbxassetid://6014261993",
+		ImageColor3 = Color3.new(0, 0, 0),
+		ImageTransparency = 0.5,
+		ScaleType = Enum.ScaleType.Slice,
+		SliceCenter = Rect.new(49, 49, 450, 450),
+		ZIndex = 2,
+	}, bar)
+
 	local openBtn = make("TextButton", {
 		Size = UDim2.fromOffset(34, 30),
 		Position = UDim2.fromOffset(4, 4),
@@ -442,16 +455,25 @@ function Menu:_makeFloatBar()
 		clearSugg()
 		local names = self.CommandNames
 		if not names then return end
+		-- only predict while still typing the command word (no space yet)
+		if string.find(cmdBox.Text, " ") then return end
 		local partial = string.match(string.lower(cmdBox.Text), "^(%S+)")
 		if not partial or #partial == 0 then return end
+		local hints = self.CommandHints or {}
 		local shown = 0
 		for _, name in ipairs(names) do
-			if name ~= partial and string.sub(name, 1, #partial) == partial then
+			if string.sub(name, 1, #partial) == partial then
 				shown = shown + 1
+				local hint = hints[name]
+				-- show the argument hint dimmer, e.g. "fly [speed]"
+				local hintStr = hint
+					and (' <font color="rgb(140,140,140)">' .. hint .. "</font>")
+					or ""
 				local b = make("TextButton", {
 					Size = UDim2.new(1, 0, 0, 26),
 					BackgroundColor3 = Theme.Element,
-					Text = "  " .. name,
+					RichText = true,
+					Text = "  " .. name .. hintStr,
 					TextColor3 = Theme.Text,
 					Font = Enum.Font.Code,
 					TextSize = 13,
@@ -463,10 +485,11 @@ function Menu:_makeFloatBar()
 				round(b, 6)
 				edge(b, 0.85)
 				b.MouseButton1Click:Connect(function()
+					-- fill the command + a space, ready for its argument
 					cmdBox.Text = name .. " "
 					cmdBox:CaptureFocus()
 					cmdBox.CursorPosition = #cmdBox.Text + 1
-					updateSugg()
+					clearSugg()
 				end)
 				if shown >= 6 then break end
 			end
@@ -2025,12 +2048,15 @@ end
 local espParts = {
 	Box      = { Enabled = true,  Color = Color3.fromRGB(255, 255, 255) },
 	Shader   = { Enabled = false, Color = Color3.fromRGB(140, 150, 255) },
+	Chams    = { Enabled = false, Color = Color3.fromRGB(255, 90, 200) },
 	Outline  = { Enabled = true,  Color = Color3.fromRGB(10, 10, 10) },
 	Health   = { Enabled = true,  Color = Color3.fromRGB(90, 220, 120) },
 	Tracer   = { Enabled = false, Color = Color3.fromRGB(255, 255, 255) },
 	Distance = { Enabled = false, Color = Color3.fromRGB(235, 235, 245) },
+	Name     = { Enabled = false, Color = Color3.fromRGB(235, 235, 245) },
+	Arrows   = { Enabled = false, Color = Color3.fromRGB(255, 255, 255) },
 }
-local ESP_ORDER = { "Box", "Shader", "Outline", "Health", "Tracer", "Distance" }
+local ESP_ORDER = { "Box", "Shader", "Chams", "Outline", "Health", "Tracer", "Distance", "Name", "Arrows" }
 
 local espEnabled = false
 local espTeamCheck = false
@@ -2122,6 +2148,22 @@ local function espFor(plr)
 		ZIndex = 4,
 	}, holder)
 
+	local nameLabel = make("TextLabel", {
+		Size = UDim2.fromOffset(140, 14),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = espParts.Name.Color,
+		Font = Enum.Font.Code,
+		TextSize = 12,
+		TextStrokeTransparency = 0.5,
+		Visible = false,
+		ZIndex = 4,
+	}, holder)
+
+	-- off-screen direction arrow (a chevron rotated toward the player)
+	local arrow, arrowColor = chevron(holder, 22, espParts.Arrows.Color, 4)
+	arrow.Visible = false
+
 	local highlight = make("Highlight", {
 		FillTransparency = 0.5,
 		OutlineTransparency = 1,
@@ -2136,6 +2178,8 @@ local function espFor(plr)
 		HealthBack = healthBack, HealthFill = healthFill,
 		TracerFrame = tracerFrame,
 		DistanceLabel = distanceLabel,
+		NameLabel = nameLabel,
+		Arrow = arrow, ArrowColor = arrowColor,
 		Highlight = highlight,
 	}
 	espObjects[plr] = o
@@ -2143,7 +2187,9 @@ local function espFor(plr)
 end
 
 local function updateHighlight(o, char)
-	local wantFill = espParts.Shader.Enabled
+	-- Chams = solid fill (wins over the translucent Shader fill)
+	local wantChams = espParts.Chams.Enabled
+	local wantFill = wantChams or espParts.Shader.Enabled
 	local wantOutline = espParts.Outline.Enabled
 	local want = (wantFill or wantOutline) and char ~= nil
 	o.Highlight.Enabled = want
@@ -2151,8 +2197,8 @@ local function updateHighlight(o, char)
 		if o.Highlight.Adornee ~= char then
 			o.Highlight.Adornee = char
 		end
-		o.Highlight.FillColor = espParts.Shader.Color
-		o.Highlight.FillTransparency = wantFill and 0.5 or 1
+		o.Highlight.FillColor = wantChams and espParts.Chams.Color or espParts.Shader.Color
+		o.Highlight.FillTransparency = wantChams and 0 or (espParts.Shader.Enabled and 0.5 or 1)
 		o.Highlight.OutlineColor = espParts.Outline.Color
 		o.Highlight.OutlineTransparency = wantOutline and 0 or 1
 	end
@@ -2175,7 +2221,8 @@ local function espStep()
 			local drawn = false
 
 			if alive then
-				local pos = cam:WorldToViewportPoint(hrp.Position)
+				local pos, onScreen = cam:WorldToViewportPoint(hrp.Position)
+				local visible = onScreen and pos.Z > 0
 				-- in front of the camera is enough; players near/past the
 				-- screen edge still get drawn (onScreen would drop them)
 				if pos.Z > 0 then
@@ -2234,6 +2281,29 @@ local function espStep()
 						o.DistanceLabel.Text = studs .. "m"
 						o.DistanceLabel.TextColor3 = espParts.Distance.Color
 					end
+
+					o.NameLabel.Visible = espParts.Name.Enabled
+					if espParts.Name.Enabled then
+						o.NameLabel.Position = UDim2.fromOffset(x - 70 + w / 2, y1 - 16)
+						o.NameLabel.Text = plr.Name
+						o.NameLabel.TextColor3 = espParts.Name.Color
+					end
+				end
+
+				-- off-screen arrow: point toward players not clearly on screen
+				local wantArrow = espParts.Arrows.Enabled and not visible
+				o.Arrow.Visible = wantArrow
+				if wantArrow then
+					local center = vp / 2
+					local sp = Vector2.new(pos.X, pos.Y)
+					local dir = (pos.Z > 0) and (sp - center) or (center - sp)
+					if dir.Magnitude < 0.001 then dir = Vector2.new(0, -1) end
+					dir = dir.Unit
+					local edge = center + dir * (math.min(vp.X, vp.Y) * 0.4)
+					o.Arrow.Position = UDim2.fromOffset(edge.X, edge.Y)
+					-- chevron points down by default; aim it along dir
+					o.Arrow.Rotation = math.deg(math.atan2(dir.Y, dir.X)) - 90
+					o.ArrowColor(espParts.Arrows.Color)
 				end
 			end
 
@@ -2242,7 +2312,11 @@ local function espStep()
 				o.BoxOut.Visible = false
 				o.HealthBack.Visible = false
 				o.DistanceLabel.Visible = false
+				o.NameLabel.Visible = false
 				hideTracer(o)
+			end
+			if not alive then
+				o.Arrow.Visible = false
 			end
 			-- highlight shows through walls even when offscreen
 			updateHighlight(o, alive and char or nil)
@@ -2538,10 +2612,12 @@ local hookOK = typeof(hookmetamethod) == "function"
 	and typeof(getnamecallmethod) == "function"
 
 -- namecall bypass: when on, swallow client-side Kick / Teleport-out calls
--- so a LOCAL anticheat script can't boot you (server-side kicks can't be
--- stopped from the client — nothing can do that). ON by default so you
--- aren't kicked the instant you join.
-local namecallBypassOn = true
+-- so a LOCAL anticheat script can't boot you. OFF by default because some
+-- anticheats DETECT an anti-kick and then server-kick you for it ("Anti
+-- kick found") — a server-side kick can't be stopped from the client, so
+-- against those the bypass is worse than useless. Only enable it if the
+-- game's anticheat doesn't scan for anti-kicks.
+local namecallBypassOn = false
 
 local function chanceHits()
 	return math.random(1, 100) <= silentHitChance
@@ -2805,18 +2881,20 @@ local function sitDown()
 	if hum then hum.Sit = true end
 end
 
--- "swim in the air": float and move freely in 3D. Two bugs fixed here:
+-- "swim in the air": float and move freely in 3D. Fixes:
 --   * shaking + swim-sound spam — was calling ChangeState(Swimming) EVERY
 --     physics frame, re-entering the state each time. Now it only fires
---     when the humanoid isn't already swimming, so the state is entered
---     once and stays (Freefall/FallingDown are disabled so it can't drop
---     out). No re-entry → no sound spam, no jitter.
---   * being pulled to the ground — the Swimming state gives no buoyancy
---     without real water, so gravity won. A BodyForce sized to
---     mass*gravity now cancels gravity (neutral buoyancy) so you float;
---     look + move to swim in any direction.
+--     when not already swimming, so the state is entered once and stays
+--     (Freefall/FallingDown disabled so it can't drop out) — no re-entry,
+--     no sound spam, no jitter.
+--   * being pulled to the ground — the Swimming state has no buoyancy
+--     without real water. A BodyForce gets overridden by the swim state,
+--     so instead we cancel the gravity-driven vertical velocity directly:
+--     when you're NOT deliberately swimming up/down (MoveDirection has no
+--     Y), we zero the vertical velocity, so you hold your height (float)
+--     at any gravity. Look + move up/down to ascend/descend.
 local swimOn = false
-local swimLoop, swimBuoyancy
+local swimLoop
 
 local function setSwim(on)
 	swimOn = on
@@ -2831,29 +2909,20 @@ local function setSwim(on)
 				pcall(function()
 					h:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
 					h:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
-					-- only (re)enter Swimming when we're not already in it
 					if h:GetState() ~= Enum.HumanoidStateType.Swimming then
 						h:ChangeState(Enum.HumanoidStateType.Swimming)
 					end
 				end)
-				-- neutral buoyancy: an upward force equal to the character's
-				-- weight cancels gravity so you float instead of sinking
-				if not (swimBuoyancy and swimBuoyancy.Parent) then
-					swimBuoyancy = Instance.new("BodyForce")
-					swimBuoyancy.Name = "SmoothMenuSwim"
-					swimBuoyancy.Parent = hrp
+				local v = hrp.AssemblyLinearVelocity
+				if math.abs(h.MoveDirection.Y) < 0.1 then
+					hrp.AssemblyLinearVelocity = Vector3.new(v.X, 0, v.Z)
 				end
-				swimBuoyancy.Force = Vector3.new(0, hrp.AssemblyMass * workspace.Gravity, 0)
 			end)
 		end
 	else
 		if swimLoop then
 			swimLoop:Disconnect()
 			swimLoop = nil
-		end
-		if swimBuoyancy then
-			swimBuoyancy:Destroy()
-			swimBuoyancy = nil
 		end
 		local c = LocalPlayer.Character
 		local h = c and c:FindFirstChildOfClass("Humanoid")
@@ -3318,6 +3387,181 @@ local function adonisBypass()
 	return removed
 end
 
+-- ------------------- extra features (IIFE-wrapped) --------------
+-- each returns a small API table so its internal locals live in their own
+-- scope; all hang off one `Extra` table so they cost ONE chunk local
+-- (Luau -O0 caps a function scope at 200 locals and the chunk is at it)
+local Extra = {}
+
+-- Spinbot: spin the character on its Y axis
+Extra.Spinbot = (function()
+	local on, speed, loop = false, 20, nil
+	local function set(v)
+		on = v
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if v then
+			if hum then hum.AutoRotate = false end
+			if not loop then
+				loop = RunService.Heartbeat:Connect(function()
+					if not on then return end
+					local c = LocalPlayer.Character
+					local hrp = c and c:FindFirstChild("HumanoidRootPart")
+					if hrp then hrp.AssemblyAngularVelocity = Vector3.new(0, speed, 0) end
+				end)
+			end
+		else
+			if loop then loop:Disconnect() loop = nil end
+			if hum then hum.AutoRotate = true end
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			if hrp then hrp.AssemblyAngularVelocity = Vector3.zero end
+		end
+	end
+	return { set = set, setSpeed = function(s) speed = s end, isOn = function() return on end }
+end)()
+
+-- Blink: teleport forward in the camera's look direction (a dash)
+Extra.Blink = (function()
+	local dist = 24
+	return {
+		fire = function()
+			local char = LocalPlayer.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			local cam = workspace.CurrentCamera
+			if hrp and cam then
+				hrp.CFrame = hrp.CFrame + cam.CFrame.LookVector * dist
+			end
+		end,
+		setDist = function(d) dist = d end,
+	}
+end)()
+
+-- Freecam: detach the camera and fly it (WASD + Space/Shift, mouse/touch to
+-- look). PC-first — mobile can look by dragging but can't key-move.
+Extra.Freecam = (function()
+	local on, speed = false, 1
+	local conns = {}
+	local camPos, yaw, pitch = nil, 0, 0
+	local function stop()
+		for _, c in ipairs(conns) do c:Disconnect() end
+		table.clear(conns)
+		local cam = workspace.CurrentCamera
+		if cam then cam.CameraType = Enum.CameraType.Custom end
+	end
+	local function set(v)
+		on = v
+		local cam = workspace.CurrentCamera
+		if not cam then return end
+		if v then
+			camPos = cam.CFrame.Position
+			local lv = cam.CFrame.LookVector
+			yaw = math.atan2(-lv.X, -lv.Z)
+			pitch = math.asin(math.clamp(lv.Y, -1, 1))
+			cam.CameraType = Enum.CameraType.Scriptable
+			table.insert(conns, UserInputService.InputChanged:Connect(function(input)
+				if not on then return end
+				if input.UserInputType == Enum.UserInputType.MouseMovement
+					or input.UserInputType == Enum.UserInputType.Touch then
+					yaw = yaw - input.Delta.X * 0.005
+					pitch = math.clamp(pitch - input.Delta.Y * 0.005, -1.4, 1.4)
+				end
+			end))
+			table.insert(conns, RunService.RenderStepped:Connect(function(dt)
+				if not on then return end
+				local c = workspace.CurrentCamera
+				if not c then return end
+				local rot = CFrame.Angles(0, yaw, 0) * CFrame.Angles(pitch, 0, 0)
+				local m = Vector3.zero
+				local uis = UserInputService
+				if uis:IsKeyDown(Enum.KeyCode.W) then m = m + Vector3.new(0, 0, -1) end
+				if uis:IsKeyDown(Enum.KeyCode.S) then m = m + Vector3.new(0, 0, 1) end
+				if uis:IsKeyDown(Enum.KeyCode.A) then m = m + Vector3.new(-1, 0, 0) end
+				if uis:IsKeyDown(Enum.KeyCode.D) then m = m + Vector3.new(1, 0, 0) end
+				if uis:IsKeyDown(Enum.KeyCode.Space) then m = m + Vector3.new(0, 1, 0) end
+				if uis:IsKeyDown(Enum.KeyCode.LeftShift) then m = m + Vector3.new(0, -1, 0) end
+				camPos = camPos + rot:VectorToWorldSpace(m) * (90 * speed * dt)
+				c.CFrame = CFrame.new(camPos) * rot
+			end))
+		else
+			stop()
+		end
+	end
+	return { set = set, setSpeed = function(s) speed = s end }
+end)()
+
+-- Low Graphics: strip particles/decals/textures + shadows for FPS
+Extra.LowGfx = (function()
+	local on, loop = false, nil
+	local function strip()
+		pcall(function()
+			for _, v in ipairs(workspace:GetDescendants()) do
+				if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Smoke")
+					or v:IsA("Fire") or v:IsA("Sparkles") then
+					v.Enabled = false
+				elseif v:IsA("Decal") or v:IsA("Texture") then
+					v.Transparency = 1
+				end
+			end
+		end)
+		pcall(function()
+			Lighting.GlobalShadows = false
+			Lighting.FogEnd = 9e9
+		end)
+		pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+	end
+	local function set(v)
+		on = v
+		if v then
+			strip()
+			if not loop then
+				local acc = 0
+				loop = RunService.Heartbeat:Connect(function(dt)
+					acc = acc + dt
+					if acc < 3 or not on then return end
+					acc = 0
+					strip()
+				end)
+			end
+		else
+			if loop then loop:Disconnect() loop = nil end
+			pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic end)
+			pcall(function() Lighting.GlobalShadows = true end)
+		end
+	end
+	return { set = set }
+end)()
+
+-- Rejoin / Server Hop
+Extra.ServerUtil = (function()
+	local TS = game:GetService("TeleportService")
+	return {
+		rejoin = function()
+			pcall(function()
+				TS:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
+			end)
+		end,
+		hop = function()
+			task.spawn(function()
+				local ok, err = pcall(function()
+					local list = game:HttpGet("https://games.roblox.com/v1/games/"
+						.. game.PlaceId .. "/servers/Public?sortOrder=Asc&limit=100")
+					local data = HttpService:JSONDecode(list)
+					for _, s in ipairs(data.data or {}) do
+						if type(s) == "table" and s.playing and s.maxPlayers
+							and s.playing < s.maxPlayers and s.id ~= game.JobId then
+							TS:TeleportToPlaceInstance(game.PlaceId, s.id, LocalPlayer)
+							return
+						end
+					end
+				end)
+				if not ok then
+					warn("[GeneralYield] server hop failed: " .. tostring(err))
+				end
+			end)
+		end,
+	}
+end)()
+
 -- keep toggled features alive and drop stale noclip refs across respawns
 LocalPlayer.CharacterAdded:Connect(function(char)
 	table.clear(noclipSaved)
@@ -3469,13 +3713,14 @@ end)()
 
 local function main()
 
-local menu = Menu.new("Infinite Yield")
+local menu = Menu.new("General Yield")
 
 -- forward-declared control handles (wired below, used by config apply)
 local flyT, flySpeedS, noclipT, walkSpeedS, jumpPowerS
 local flingT, walkflingT, uiScaleS, espGroup, espTeamT
 local gravityS, ragdollT, fullbrightT, lightT, lightRangeS, lightIntensityS, spamT, keepOpenT
 local fovS, swimT, floatT, infJumpT, reachT, reachS, hideNameT, wsJitterT
+local spinbotT, spinbotSpeedS, blinkDistS, freecamT, freecamSpeedS, lowGfxT
 local targetDrop, walkToT, orbitT, orbitSpeedS, orbitDistS, bunnyT, namecallBypassT, indexBypassT
 local aimbotT, fovOnT, fovRadiusS, wallCheckT, teamCheckT, smoothnessS
 local silentT, silentMethodD, silentTargetPartD, silentTeamT, silentWallT
@@ -3548,6 +3793,15 @@ do
 	reg({ "namecallbypass", "ncbypass" }, function() namecallBypassT:Set(true) end)
 	reg({ "unnamecallbypass", "unncbypass" }, function() namecallBypassT:Set(false) end)
 	reg({ "adonis", "adonisbypass" }, function() adonisBypass() end)
+	reg({ "spinbot", "spin" }, function() spinbotT:Set(true) end)
+	reg({ "unspinbot", "unspin" }, function() spinbotT:Set(false) end)
+	reg({ "freecam" }, function() freecamT:Set(true) end)
+	reg({ "unfreecam" }, function() freecamT:Set(false) end)
+	reg({ "blink", "dash" }, function() Extra.Blink.fire() end)
+	reg({ "lowgfx", "lowgraphics" }, function() lowGfxT:Set(true) end)
+	reg({ "unlowgfx", "highgraphics" }, function() lowGfxT:Set(false) end)
+	reg({ "rejoin", "rj" }, function() Extra.ServerUtil.rejoin() end)
+	reg({ "serverhop", "hop" }, function() Extra.ServerUtil.hop() end)
 end
 
 local function runCommand(text)
@@ -3569,13 +3823,25 @@ local function runCommand(text)
 	end
 end
 
--- sorted command names for the floating bar's autocomplete predictions
+-- sorted command names + argument hints for the autocomplete predictions
+-- (so "fly" shows as "fly [speed]", "light" as "light [range] [intensity]")
 local commandNames = {}
 for name in pairs(commands) do
 	table.insert(commandNames, name)
 end
 table.sort(commandNames)
+local commandHints = {
+	fly = "[speed]",
+	speed = "[n]", walkspeed = "[n]", ws = "[n]",
+	jump = "[power]", jumppower = "[power]", jp = "[power]",
+	gravity = "[n]", grav = "[n]",
+	fov = "[n]",
+	light = "[range] [intensity]",
+	orbit = "[speed] [distance]",
+	reach = "[size]",
+}
 menu.CommandNames = commandNames
+menu.CommandHints = commandHints
 menu.RunCommand = runCommand
 
 -- ---------------------------- Player ----------------------------
@@ -3589,7 +3855,7 @@ cmdStatus = playerTab:AddLabel("Type a command + enter. un- prefix turns things 
 -- fly / fling / walkfling / ragdoll all fight over the character, so only
 -- one can be active — turning one on switches the others off
 local function soloMove(except)
-	for _, t in ipairs({ flyT, flingT, walkflingT, ragdollT, swimT }) do
+	for _, t in ipairs({ flyT, flingT, walkflingT, ragdollT, swimT, spinbotT }) do
 		if t and t ~= except and t:Get() then
 			t:Set(false)
 		end
@@ -3664,6 +3930,24 @@ walkflingT = playerTab:AddToggle("Walkfling", false, function(on)
 end)
 playerTab:AddLabel("Fling = visible spin. Walkfling = flings on contact while your avatar keeps walking normally. Walk into people to fling. No noclip, so you won't sink through the map.")
 
+playerTab:AddSection("Movement Extras")
+spinbotT = playerTab:AddToggle("Spinbot", false, function(on)
+	if on then soloMove(spinbotT) end
+	Extra.Spinbot.set(on)
+end)
+spinbotSpeedS = playerTab:AddSlider("Spin Speed", 5, 200, 20, function(v)
+	Extra.Spinbot.setSpeed(v)
+end)
+freecamT = playerTab:AddToggle("Freecam", false, Extra.Freecam.set)
+freecamSpeedS = playerTab:AddSlider("Freecam Speed", 1, 20, 3, function(v)
+	Extra.Freecam.setSpeed(v)
+end)
+playerTab:AddButton("Blink (dash forward)", Extra.Blink.fire)
+blinkDistS = playerTab:AddSlider("Blink Distance", 4, 120, 24, function(v)
+	Extra.Blink.setDist(v)
+end)
+playerTab:AddLabel("Spinbot spins your character. Freecam detaches the camera — WASD + Space/Shift to move, mouse/drag to look (keyboard move is PC-only). Blink dashes forward.")
+
 playerTab:AddSection("Teleport")
 playerTab:AddButton("Give TP Tool", giveTpTool)
 playerTab:AddDropdown("tpua Target", playerOptions, "Me", function(name)
@@ -3694,6 +3978,10 @@ visualsTab:AddLabel("Fullbright washes the whole map to full brightness. Persona
 
 visualsTab:AddSection("Players")
 hideNameT = visualsTab:AddToggle("Hide Nametags", false, setHideNametags)
+
+visualsTab:AddSection("Performance")
+lowGfxT = visualsTab:AddToggle("Low Graphics (FPS boost)", false, Extra.LowGfx.set)
+visualsTab:AddLabel("Strips particles, decals, textures and shadows. Turning it off restores shadows and quality, but stripped textures stay gone until you rejoin.")
 
 -- ---------------------------- Aimbot ----------------------------
 
@@ -3815,6 +4103,11 @@ end)
 spamT = miscTab:AddToggle("Spam Chat", false, setSpam)
 miscTab:AddLabel("Repeats the message in chat about every 0.6s while on.")
 
+miscTab:AddSection("Server")
+miscTab:AddButton("Rejoin", Extra.ServerUtil.rejoin)
+miscTab:AddButton("Server Hop", Extra.ServerUtil.hop)
+miscTab:AddLabel("Rejoin the same server, or hop to a different one (fetches the public server list).")
+
 miscTab:AddSection("Scripts")
 miscTab:AddButton("FE Invisible", function()
 	runLoadstring("https://pastebin.com/raw/3Rnd9rHf")
@@ -3822,7 +4115,7 @@ end)
 miscTab:AddLabel("Loads the FE Invisible script.")
 
 miscTab:AddSection("Anti-Detection")
-namecallBypassT = miscTab:AddToggle("Namecall Bypass", true, setNamecallBypass)
+namecallBypassT = miscTab:AddToggle("Namecall Bypass", false, setNamecallBypass)
 indexBypassT = miscTab:AddToggle("Index Bypass", true, function(on)
 	indexBypassOn = on
 	-- turning it off + on Mouse method installs the __index hook now
@@ -3835,7 +4128,7 @@ miscTab:AddButton("Adonis Bypass", function()
 	local n = adonisBypass()
 	acStatus:Set("Adonis bypass ran — neutralized " .. n .. " object(s).")
 end)
-miscTab:AddLabel("CLIENT-SIDE ONLY. Namecall Bypass swallows local Kick / Teleport-out calls. Index Bypass (on) keeps the __index hook off so index-detectors find nothing (turn off only to use the Mouse silent-aim method). Adonis Bypass strips the Adonis client. None of this stops a server-side kick.")
+miscTab:AddLabel("CLIENT-SIDE ONLY. Namecall Bypass swallows local Kick/Teleport — but some anticheats DETECT an anti-kick and server-kick you for it (\"Anti kick found\"), which can't be stopped, so leave it OFF unless you know the game doesn't scan for it. Index Bypass (on) keeps the __index hook off so index-detectors find nothing (turn off only to use the Mouse silent-aim method). Adonis Bypass strips the Adonis client. None of this stops a server-side kick.")
 
 -- ---------------------------- Settings ----------------------------
 
@@ -3909,6 +4202,10 @@ local function collectConfig()
 		float = floatT:Get(),
 		reach = reachT:Get(),
 		reachSize = reachS:Get(),
+		spinSpeed = spinbotSpeedS:Get(),
+		freecamSpeed = freecamSpeedS:Get(),
+		blinkDist = blinkDistS:Get(),
+		lowGfx = lowGfxT:Get(),
 		hideNames = hideNameT:Get(),
 		wsJitter = wsJitterT:Get(),
 		namecallBypass = namecallBypassT:Get(),
@@ -3937,12 +4234,16 @@ local function applyConfig(cfg)
 	if type(cfg.gravity) == "number" then gravityS:Set(cfg.gravity) end
 	if type(cfg.fov) == "number" then fovS:Set(cfg.fov) end
 	if type(cfg.reachSize) == "number" then reachS:Set(cfg.reachSize) end
+	if type(cfg.spinSpeed) == "number" then spinbotSpeedS:Set(cfg.spinSpeed) end
+	if type(cfg.freecamSpeed) == "number" then freecamSpeedS:Set(cfg.freecamSpeed) end
+	if type(cfg.blinkDist) == "number" then blinkDistS:Set(cfg.blinkDist) end
+	lowGfxT:Set(cfg.lowGfx == true)
 	infJumpT:Set(cfg.infJump == true)
 	floatT:Set(cfg.float == true)
 	reachT:Set(cfg.reach == true)
 	hideNameT:Set(cfg.hideNames == true)
 	wsJitterT:Set(cfg.wsJitter == true)
-	namecallBypassT:Set(cfg.namecallBypass ~= false)
+	namecallBypassT:Set(cfg.namecallBypass == true)
 	indexBypassT:Set(cfg.indexBypass ~= false)
 	if type(cfg.lightRange) == "number" then lightRangeS:Set(cfg.lightRange) end
 	if type(cfg.lightIntensity) == "number" then lightIntensityS:Set(cfg.lightIntensity) end
@@ -4035,6 +4336,9 @@ settingsTab:AddButton("Destroy Menu", function()
 	floatT:Set(false)
 	reachT:Set(false)
 	hideNameT:Set(false)
+	spinbotT:Set(false)
+	freecamT:Set(false)
+	lowGfxT:Set(false)
 	walkToT:Set(false)
 	orbitT:Set(false)
 	bunnyT:Set(false)
