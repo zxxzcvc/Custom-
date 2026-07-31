@@ -214,18 +214,6 @@ function Menu.new(title)
 	}, self.Gui)
 	self.Scale = make("UIScale", { Scale = 0 }, self.Root)
 
-	make("ImageLabel", {
-		Size = UDim2.new(1, 90, 1, 90),
-		Position = UDim2.fromOffset(-45, -45),
-		BackgroundTransparency = 1,
-		Image = "rbxassetid://6014261993",
-		ImageColor3 = Color3.new(0, 0, 0),
-		ImageTransparency = 0.45,
-		ScaleType = Enum.ScaleType.Slice,
-		SliceCenter = Rect.new(49, 49, 450, 450),
-		ZIndex = 1,
-	}, self.Root)
-
 	self.Main = make("Frame", {
 		Size = UDim2.fromScale(1, 1),
 		BackgroundColor3 = Theme.Bg,
@@ -234,11 +222,6 @@ function Menu.new(title)
 	}, self.Root)
 	round(self.Main, 14)
 	edge(self.Main, 0.82)
-	-- subtle top-to-bottom depth (white->gray modulates the bg darker)
-	make("UIGradient", {
-		Rotation = 90,
-		Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(200, 200, 212)),
-	}, self.Main)
 
 	-- top bar
 	self.TopBar = make("Frame", {
@@ -391,19 +374,6 @@ function Menu:_makeFloatBar()
 	round(bar, 8)
 	edge(bar, 0.6, Theme.Accent)
 	self.FloatBar = bar
-
-	-- soft shadow behind the bar (moves with it, renders under it)
-	make("ImageLabel", {
-		Size = UDim2.new(1, 40, 1, 40),
-		Position = UDim2.fromOffset(-20, -20),
-		BackgroundTransparency = 1,
-		Image = "rbxassetid://6014261993",
-		ImageColor3 = Color3.new(0, 0, 0),
-		ImageTransparency = 0.5,
-		ScaleType = Enum.ScaleType.Slice,
-		SliceCenter = Rect.new(49, 49, 450, 450),
-		ZIndex = 2,
-	}, bar)
 
 	local openBtn = make("TextButton", {
 		Size = UDim2.fromOffset(34, 30),
@@ -2423,9 +2393,13 @@ local function aimStep(dt)
 	if not head then return end
 
 	local aimCF = CFrame.new(cam.CFrame.Position, head.Position)
-	-- higher smoothness → slower lerp; dt-based so it's framerate-independent
-	local speed = 60 / math.max(aimSmoothness, 1)
-	cam.CFrame = cam.CFrame:Lerp(aimCF, 1 - math.exp(-dt * speed))
+	if aimSmoothness <= 0 then
+		cam.CFrame = aimCF -- 0 = instant snap
+	else
+		-- higher smoothness → slower lerp; dt-based so it's framerate-independent
+		local speed = 60 / aimSmoothness
+		cam.CFrame = cam.CFrame:Lerp(aimCF, 1 - math.exp(-dt * speed))
+	end
 end
 
 local function setAimbot(on)
@@ -3489,6 +3463,69 @@ Extra.Freecam = (function()
 	return { set = set, setSpeed = function(s) speed = s end }
 end)()
 
+-- Triggerbot: auto-fire when the crosshair is on an enemy. Raycasts from
+-- the camera along the crosshair; if it hits a live, non-teammate player it
+-- clicks/activates. The line-of-sight raycast respects walls, and it runs in
+-- executor context so the silent-aim Raycast hook ignores it.
+Extra.Trigger = (function()
+	local on, loop, delay, fov = false, nil, 0.1, 45
+	local function fire()
+		-- one clean click; prefer the executor's real click, else press+release,
+		-- else activate every equipped tool (covers Activated-based guns)
+		if typeof(mouse1click) == "function" then
+			pcall(mouse1click)
+			return
+		end
+		if typeof(mouse1press) == "function" and typeof(mouse1release) == "function" then
+			pcall(mouse1press)
+			pcall(mouse1release)
+			return
+		end
+		local char = LocalPlayer.Character
+		if char then
+			for _, tool in ipairs(char:GetChildren()) do
+				if tool:IsA("Tool") then
+					pcall(function() tool:Activate() end)
+				end
+			end
+		end
+	end
+	local function set(v)
+		on = v
+		if v then
+			if not loop then
+				local cd = 0
+				loop = RunService.Heartbeat:Connect(function(dt)
+					if not on then return end
+					cd = cd - dt
+					if cd > 0 then return end
+					local cam = workspace.CurrentCamera
+					if not cam then return end
+					local center = cam.ViewportSize / 2
+					-- reuse the aimbot's picker: closest live non-teammate to the
+					-- crosshair (team + FOV aware). More forgiving than an exact ray.
+					local head = getAimTarget(cam, center)
+					if not head or not head.Parent then return end
+					local sp = cam:WorldToViewportPoint(head.Position)
+					if sp.Z <= 0 then return end
+					-- must be right on the target, and with a clear line of sight
+					if (Vector2.new(sp.X, sp.Y) - center).Magnitude > fov then return end
+					if not aimVisible(head.Parent, head, cam) then return end
+					fire()
+					cd = delay
+				end)
+			end
+		else
+			if loop then loop:Disconnect() loop = nil end
+		end
+	end
+	return {
+		set = set,
+		setDelay = function(d) delay = d end,
+		setFov = function(f) fov = f end,
+	}
+end)()
+
 -- Low Graphics: strip particles/decals/textures + shadows for FPS
 Extra.LowGfx = (function()
 	local on, loop = false, nil
@@ -3722,7 +3759,7 @@ local gravityS, ragdollT, fullbrightT, lightT, lightRangeS, lightIntensityS, spa
 local fovS, swimT, floatT, infJumpT, reachT, reachS, hideNameT, wsJitterT
 local spinbotT, spinbotSpeedS, blinkDistS, freecamT, freecamSpeedS, lowGfxT
 local targetDrop, walkToT, orbitT, orbitSpeedS, orbitDistS, bunnyT, namecallBypassT, indexBypassT
-local aimbotT, fovOnT, fovRadiusS, wallCheckT, teamCheckT, smoothnessS
+local aimbotT, fovOnT, fovRadiusS, wallCheckT, teamCheckT, smoothnessS, triggerbotT, triggerDelayS, triggerFovS
 local silentT, silentMethodD, silentTargetPartD, silentTeamT, silentWallT
 local silentFovT, silentFovS, silentShowT, silentHitS
 local espSubs = {}
@@ -3759,6 +3796,8 @@ do
 	reg({ "unlight" }, function() lightT:Set(false) end)
 	reg({ "aimbot" }, function() aimbotT:Set(true) end)
 	reg({ "unaimbot" }, function() aimbotT:Set(false) end)
+	reg({ "triggerbot", "trigger" }, function() triggerbotT:Set(true) end)
+	reg({ "untriggerbot", "untrigger" }, function() triggerbotT:Set(false) end)
 	reg({ "esp" }, function() espGroup.Toggle:Set(true) end)
 	reg({ "unesp" }, function() espGroup.Toggle:Set(false) end)
 	reg({ "silentaim", "silent" }, function() silentT:Set(true) end)
@@ -3988,9 +4027,20 @@ visualsTab:AddLabel("Strips particles, decals, textures and shadows. Turning it 
 local aimbotTab = menu:AddTab("Aimbot")
 aimbotTab:AddSection("Aim")
 aimbotT = aimbotTab:AddToggle("Aimbot", false, setAimbot)
-smoothnessS = aimbotTab:AddSlider("Smoothness", 1, 30, 10, function(v)
+smoothnessS = aimbotTab:AddSlider("Smoothness", 0, 30, 10, function(v)
 	aimSmoothness = v
 end)
+aimbotTab:AddLabel("Smoothness 0 = instant snap; higher = smoother/slower.")
+
+aimbotTab:AddSection("Triggerbot")
+triggerbotT = aimbotTab:AddToggle("Triggerbot", false, Extra.Trigger.set)
+triggerDelayS = aimbotTab:AddSlider("Trigger Delay (ms)", 0, 500, 100, function(v)
+	Extra.Trigger.setDelay(v / 1000)
+end)
+triggerFovS = aimbotTab:AddSlider("Trigger FOV", 5, 200, 45, function(v)
+	Extra.Trigger.setFov(v)
+end)
+aimbotTab:AddLabel("Auto-fires when an enemy is within Trigger FOV pixels of your crosshair (always line-of-sight checked + respects the aimbot Team Check). Raise FOV if it won't fire, lower it to be stricter. Delay is the gap between shots.")
 
 aimbotTab:AddSection("Targeting")
 fovOnT = aimbotTab:AddToggle("FOV Circle", true, function(on)
@@ -4206,6 +4256,9 @@ local function collectConfig()
 		freecamSpeed = freecamSpeedS:Get(),
 		blinkDist = blinkDistS:Get(),
 		lowGfx = lowGfxT:Get(),
+		triggerbot = triggerbotT:Get(),
+		triggerDelay = triggerDelayS:Get(),
+		triggerFov = triggerFovS:Get(),
 		hideNames = hideNameT:Get(),
 		wsJitter = wsJitterT:Get(),
 		namecallBypass = namecallBypassT:Get(),
@@ -4237,7 +4290,10 @@ local function applyConfig(cfg)
 	if type(cfg.spinSpeed) == "number" then spinbotSpeedS:Set(cfg.spinSpeed) end
 	if type(cfg.freecamSpeed) == "number" then freecamSpeedS:Set(cfg.freecamSpeed) end
 	if type(cfg.blinkDist) == "number" then blinkDistS:Set(cfg.blinkDist) end
+	if type(cfg.triggerDelay) == "number" then triggerDelayS:Set(cfg.triggerDelay) end
+	if type(cfg.triggerFov) == "number" then triggerFovS:Set(cfg.triggerFov) end
 	lowGfxT:Set(cfg.lowGfx == true)
+	triggerbotT:Set(cfg.triggerbot == true)
 	infJumpT:Set(cfg.infJump == true)
 	floatT:Set(cfg.float == true)
 	reachT:Set(cfg.reach == true)
@@ -4329,6 +4385,7 @@ settingsTab:AddButton("Destroy Menu", function()
 	noclipT:Set(false)
 	espGroup.Toggle:Set(false)
 	aimbotT:Set(false)
+	triggerbotT:Set(false)
 	silentT:Set(false)
 	ragdollT:Set(false)
 	swimT:Set(false)
