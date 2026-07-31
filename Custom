@@ -3494,25 +3494,34 @@ Extra.Trigger = (function()
 		on = v
 		if v then
 			if not loop then
-				local cd = 0
+				local cd, wasOn = 0, false
 				loop = RunService.Heartbeat:Connect(function(dt)
-					if not on then return end
-					cd = cd - dt
-					if cd > 0 then return end
+					if cd > 0 then cd = cd - dt end
+					if not on then wasOn = false return end
 					local cam = workspace.CurrentCamera
-					if not cam then return end
+					if not cam then wasOn = false return end
 					local center = cam.ViewportSize / 2
 					-- reuse the aimbot's picker: closest live non-teammate to the
 					-- crosshair (team + FOV aware). More forgiving than an exact ray.
 					local head = getAimTarget(cam, center)
-					if not head or not head.Parent then return end
-					local sp = cam:WorldToViewportPoint(head.Position)
-					if sp.Z <= 0 then return end
-					-- must be right on the target, and with a clear line of sight
-					if (Vector2.new(sp.X, sp.Y) - center).Magnitude > fov then return end
-					if not aimVisible(head.Parent, head, cam) then return end
-					fire()
-					cd = delay
+					local hit = false
+					if head and head.Parent then
+						local sp = cam:WorldToViewportPoint(head.Position)
+						if sp.Z > 0
+							and (Vector2.new(sp.X, sp.Y) - center).Magnitude <= fov
+							and aimVisible(head.Parent, head, cam) then
+							hit = true
+						end
+					end
+					-- FIRE ONCE on the rising edge: only when the crosshair just
+					-- crossed ONTO a target (was off last frame), throttled by delay.
+					-- No more per-frame click spam that lags/bugs the game or fights
+					-- mobile touch input.
+					if hit and not wasOn and cd <= 0 then
+						fire()
+						cd = delay
+					end
+					wasOn = hit
 				end)
 			end
 		else
@@ -3524,6 +3533,37 @@ Extra.Trigger = (function()
 		setDelay = function(d) delay = d end,
 		setFov = function(f) fov = f end,
 	}
+end)()
+
+-- Fake Lag / lag switch: periodically throttle outgoing network traffic to ~0
+-- so your movement stops replicating (you freeze to others), then flush it
+-- (you snap/teleport). ms = how long each freeze pulse lasts.
+Extra.FakeLag = (function()
+	local on, running, ms = false, false, 300
+	local function limit(v)
+		local net = game:FindService("NetworkClient")
+		if net then pcall(function() net:SetOutgoingKBPSLimit(v) end) end
+	end
+	local function set(v)
+		on = v
+		if not v then
+			limit(9e9) -- restore full bandwidth immediately on toggle-off
+			return
+		end
+		if running then return end
+		running = true
+		task.spawn(function()
+			while on do
+				limit(0)             -- freeze: stop uploading, you rubber-band to others
+				task.wait(ms / 1000)
+				limit(9e9)           -- release: flush queued updates, you snap to real pos
+				task.wait(0.12)      -- brief normal window so you don't fully disconnect
+			end
+			limit(9e9)
+			running = false
+		end)
+	end
+	return { set = set, setMs = function(v) ms = v end }
 end)()
 
 -- Low Graphics: strip particles/decals/textures + shadows for FPS
@@ -3759,6 +3799,7 @@ local gravityS, ragdollT, fullbrightT, lightT, lightRangeS, lightIntensityS, spa
 local fovS, swimT, floatT, infJumpT, reachT, reachS, hideNameT, wsJitterT
 local spinbotT, spinbotSpeedS, blinkDistS, freecamT, freecamSpeedS, lowGfxT
 local targetDrop, walkToT, orbitT, orbitSpeedS, orbitDistS, bunnyT, namecallBypassT, indexBypassT
+local fakeLagT, fakeLagS
 local aimbotT, fovOnT, fovRadiusS, wallCheckT, teamCheckT, smoothnessS, triggerbotT, triggerDelayS, triggerFovS
 local silentT, silentMethodD, silentTargetPartD, silentTeamT, silentWallT
 local silentFovT, silentFovS, silentShowT, silentHitS
@@ -3841,6 +3882,8 @@ do
 	reg({ "unlowgfx", "highgraphics" }, function() lowGfxT:Set(false) end)
 	reg({ "rejoin", "rj" }, function() Extra.ServerUtil.rejoin() end)
 	reg({ "serverhop", "hop" }, function() Extra.ServerUtil.hop() end)
+	reg({ "fakelag", "lagswitch" }, function() fakeLagT:Set(true) end)
+	reg({ "unfakelag", "unlag" }, function() fakeLagT:Set(false) end)
 end
 
 local function runCommand(text)
@@ -4040,7 +4083,7 @@ end)
 triggerFovS = aimbotTab:AddSlider("Trigger FOV", 5, 200, 45, function(v)
 	Extra.Trigger.setFov(v)
 end)
-aimbotTab:AddLabel("Auto-fires when an enemy is within Trigger FOV pixels of your crosshair (always line-of-sight checked + respects the aimbot Team Check). Raise FOV if it won't fire, lower it to be stricter. Delay is the gap between shots.")
+aimbotTab:AddLabel("Fires ONE shot each time your crosshair moves onto an enemy within Trigger FOV pixels (line-of-sight checked + respects the aimbot Team Check). It won't fire again until the crosshair leaves and returns, so it never spams clicks. Raise FOV if it won't fire, lower it to be stricter. Delay is the minimum gap between shots.")
 
 aimbotTab:AddSection("Targeting")
 fovOnT = aimbotTab:AddToggle("FOV Circle", true, function(on)
@@ -4158,6 +4201,13 @@ miscTab:AddButton("Rejoin", Extra.ServerUtil.rejoin)
 miscTab:AddButton("Server Hop", Extra.ServerUtil.hop)
 miscTab:AddLabel("Rejoin the same server, or hop to a different one (fetches the public server list).")
 
+miscTab:AddSection("Network")
+fakeLagT = miscTab:AddToggle("Fake Lag", false, Extra.FakeLag.set)
+fakeLagS = miscTab:AddSlider("Lag (ms)", 50, 1000, 300, function(v)
+	Extra.FakeLag.setMs(v)
+end)
+miscTab:AddLabel("Lag switch: pulses your outgoing traffic off then on so you freeze then teleport for other players (harder to hit). ms = freeze length per pulse. Higher = more desync but can drop your connection or trip anticheat. Needs an executor that allows SetOutgoingKBPSLimit; some games/executors block it.")
+
 miscTab:AddSection("Scripts")
 miscTab:AddButton("FE Invisible", function()
 	runLoadstring("https://pastebin.com/raw/3Rnd9rHf")
@@ -4269,6 +4319,8 @@ local function collectConfig()
 		lightRange = lightRangeS:Get(),
 		lightIntensity = lightIntensityS:Get(),
 		keepOpen = keepOpenT:Get(),
+		fakeLag = fakeLagT:Get(),
+		fakeLagMs = fakeLagS:Get(),
 	}
 end
 
@@ -4321,6 +4373,8 @@ local function applyConfig(cfg)
 	fullbrightT:Set(cfg.fullbright == true)
 	lightT:Set(cfg.light == true)
 	keepOpenT:Set(cfg.keepOpen ~= false)
+	if type(cfg.fakeLagMs) == "number" then fakeLagS:Set(cfg.fakeLagMs) end
+	fakeLagT:Set(cfg.fakeLag == true)
 	if type(cfg.esp) == "table" then
 		for _, key in ipairs(ESP_ORDER) do
 			local saved = cfg.esp[key]
@@ -4404,6 +4458,7 @@ settingsTab:AddButton("Destroy Menu", function()
 	fullbrightT:Set(false)
 	lightT:Set(false)
 	spamT:Set(false)
+	fakeLagT:Set(false)
 	for _, d in ipairs({ fovCircle, silentFovCircle, silentMarker }) do
 		if d then
 			pcall(function() d:Destroy() end)
