@@ -13,10 +13,13 @@
       Aimbot   — FOV circle, wall check, team check, smoothness slider
       Silent Aim — method, hit chance, FOV circle, wall/team check,
                  target marker (bends the game's hit detection, no camera move)
-      Settings — UI scale, config save/load by name, destroy
+      Misc     — command bar, spam chat, load-pastebin-script button
+      Settings — UI scale, keep-open, config save/load by name, destroy
 
-    Player tab includes: Fly, Noclip, WalkSpeed, JumpPower, Gravity,
-    Ragdoll, Fling, TP tool, tpua.
+    Player: Fly, Noclip, WalkSpeed, JumpPower, Gravity, Ragdoll,
+    Anchor/Unanchor, Fling, Walkfling, TP tool, tpua.
+    Visuals: Player ESP (Box/Shader/Outline/Health/Tracer/Distance),
+    Fullbright, Personal Light.
 
     Library API:
         local menu = Menu.new("Title")
@@ -470,9 +473,9 @@ function Menu:_bindDrag()
 		end
 	end))
 
-	table.insert(self._conns, RunService.RenderStepped:Connect(function(dt)
-		local alpha = 1 - math.exp(-dt * 14)
-		self.Root.Position = self.Root.Position:Lerp(self._targetPos, alpha)
+	table.insert(self._conns, RunService.RenderStepped:Connect(function()
+		-- rigid: the window tracks the drag 1:1 with no glide/trailing
+		self.Root.Position = self._targetPos
 	end))
 end
 
@@ -1835,38 +1838,83 @@ local function tpUnanchored()
 	end)
 end
 
--- --------------------------- drawing ----------------------------
--- executor Drawing library, for genuinely thin (0.5px) lines and the
--- aimbot FOV circle. Wrapped so the script still loads if it is absent.
+-- ----------------------- aimbot/silent visuals -----------------------
+-- FOV circles + target marker are drawn as GUI elements (a Frame with a
+-- UICorner ring), NOT the Drawing library: Drawing is missing on some
+-- mobile executors and can't render sub-1px thickness, which left the
+-- circles invisible. GUI renders identically on every executor.
 
-local drawingLib
-pcall(function() drawingLib = Drawing end)
-local drawingOK = drawingLib ~= nil and typeof(drawingLib.new) == "function"
-
-local function newDrawing(kind, props)
-	if not drawingOK then return nil end
-	local ok, obj = pcall(function() return drawingLib.new(kind) end)
-	if not ok or not obj then return nil end
-	if props then
-		for k, v in pairs(props) do
-			pcall(function() obj[k] = v end)
-		end
-	end
-	return obj
+local visualsGui
+local function getVisualsGui()
+	if visualsGui and visualsGui.Parent then return visualsGui end
+	visualsGui = make("ScreenGui", {
+		Name = "SmoothMenuVisuals",
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		DisplayOrder = 997,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	}, getGuiParent())
+	return visualsGui
 end
 
--- Drawing.Transparency is inverted vs GUI (1 = opaque)
+-- an unfilled ring; Update takes radius (px), centre (Vector2), colour, on
+local function makeFovRing()
+	local frame = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Visible = false,
+	}, getVisualsGui())
+	make("UICorner", { CornerRadius = UDim.new(1, 0) }, frame)
+	local stroke = make("UIStroke", { Thickness = 2, Color = Color3.new(1, 1, 1) }, frame)
+	return {
+		Update = function(_, radius, center, color, visible)
+			frame.Visible = visible
+			if visible then
+				frame.Size = UDim2.fromOffset(radius * 2, radius * 2)
+				frame.Position = UDim2.fromOffset(center.X, center.Y)
+				stroke.Color = color
+			end
+		end,
+		SetVisible = function(_, v) frame.Visible = v end,
+		Destroy = function() frame:Destroy() end,
+	}
+end
+
+-- a small filled dot for the silent-aim target marker
+local function makeMarker()
+	local frame = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(9, 9),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BorderSizePixel = 0,
+		Visible = false,
+	}, getVisualsGui())
+	make("UICorner", { CornerRadius = UDim.new(1, 0) }, frame)
+	return {
+		Update = function(_, center, color, visible)
+			frame.Visible = visible
+			if visible then
+				frame.Position = UDim2.fromOffset(center.X, center.Y)
+				frame.BackgroundColor3 = color
+			end
+		end,
+		SetVisible = function(_, v) frame.Visible = v end,
+		Destroy = function() frame:Destroy() end,
+	}
+end
 
 -- ------------------------------ esp ------------------------------
 
 local espParts = {
-	Box     = { Enabled = true,  Color = Color3.fromRGB(255, 255, 255) },
-	Shader  = { Enabled = false, Color = Color3.fromRGB(140, 150, 255) },
-	Outline = { Enabled = true,  Color = Color3.fromRGB(10, 10, 10) },
-	Health  = { Enabled = true,  Color = Color3.fromRGB(90, 220, 120) },
-	Tracer  = { Enabled = false, Color = Color3.fromRGB(255, 255, 255) },
+	Box      = { Enabled = true,  Color = Color3.fromRGB(255, 255, 255) },
+	Shader   = { Enabled = false, Color = Color3.fromRGB(140, 150, 255) },
+	Outline  = { Enabled = true,  Color = Color3.fromRGB(10, 10, 10) },
+	Health   = { Enabled = true,  Color = Color3.fromRGB(90, 220, 120) },
+	Tracer   = { Enabled = false, Color = Color3.fromRGB(255, 255, 255) },
+	Distance = { Enabled = false, Color = Color3.fromRGB(235, 235, 245) },
 }
-local ESP_ORDER = { "Box", "Shader", "Outline", "Health", "Tracer" }
+local ESP_ORDER = { "Box", "Shader", "Outline", "Health", "Tracer", "Distance" }
 
 local espEnabled = false
 local espTeamCheck = false
@@ -1946,6 +1994,18 @@ local function espFor(plr)
 		ZIndex = 1,
 	}, holder)
 
+	local distanceLabel = make("TextLabel", {
+		Size = UDim2.fromOffset(120, 14),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = espParts.Distance.Color,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextStrokeTransparency = 0.5,
+		Visible = false,
+		ZIndex = 4,
+	}, holder)
+
 	local highlight = make("Highlight", {
 		FillTransparency = 0.5,
 		OutlineTransparency = 1,
@@ -1959,6 +2019,7 @@ local function espFor(plr)
 		Box = box, BoxStroke = boxStroke,
 		HealthBack = healthBack, HealthFill = healthFill,
 		TracerFrame = tracerFrame,
+		DistanceLabel = distanceLabel,
 		Highlight = highlight,
 	}
 	espObjects[plr] = o
@@ -2046,6 +2107,17 @@ local function espStep()
 					else
 						hideTracer(o)
 					end
+
+					o.DistanceLabel.Visible = espParts.Distance.Enabled
+					if espParts.Distance.Enabled then
+						local myHrp = LocalPlayer.Character
+							and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+						local studs = myHrp
+							and math.floor((hrp.Position - myHrp.Position).Magnitude + 0.5) or 0
+						o.DistanceLabel.Position = UDim2.fromOffset(x - 60 + w / 2, y1 + h + 2)
+						o.DistanceLabel.Text = studs .. "m"
+						o.DistanceLabel.TextColor3 = espParts.Distance.Color
+					end
 				end
 			end
 
@@ -2053,6 +2125,7 @@ local function espStep()
 				o.Box.Visible = false
 				o.BoxOut.Visible = false
 				o.HealthBack.Visible = false
+				o.DistanceLabel.Visible = false
 				hideTracer(o)
 			end
 			-- highlight shows through walls even when offscreen
@@ -2099,15 +2172,7 @@ local aimLoop, fovCircle
 
 local function ensureCircle()
 	if fovCircle then return end
-	fovCircle = newDrawing("Circle", {
-		Thickness = 0.5,
-		NumSides = 64,
-		Radius = aimFovRadius,
-		Filled = false,
-		Transparency = 1,
-		Color = aimColor,
-		Visible = false,
-	})
+	fovCircle = makeFovRing()
 end
 
 -- visibility via GetPartsObscuringTarget (a camera method, NOT a raycast)
@@ -2161,10 +2226,7 @@ local function aimStep(dt)
 	local center = Vector2.new(vp.X / 2, vp.Y / 2)
 
 	if fovCircle then
-		fovCircle.Radius = aimFovRadius
-		fovCircle.Position = center
-		fovCircle.Color = aimColor
-		fovCircle.Visible = aimFovOn
+		fovCircle:Update(aimFovRadius, center, aimColor, aimFovOn)
 	end
 
 	local head = getAimTarget(cam, center)
@@ -2189,7 +2251,7 @@ local function setAimbot(on)
 			aimLoop = nil
 		end
 		if fovCircle then
-			fovCircle.Visible = false
+			fovCircle:SetVisible(false)
 		end
 	end
 end
@@ -2226,18 +2288,8 @@ local silentColor = Color3.fromRGB(140, 150, 255)
 local silentLoop, silentFovCircle, silentMarker
 
 local function ensureSilentDrawings()
-	if not silentFovCircle then
-		silentFovCircle = newDrawing("Circle", {
-			Thickness = 0.5, NumSides = 90, Radius = silentFovRadius,
-			Filled = false, Transparency = 1, Color = silentColor, Visible = false,
-		})
-	end
-	if not silentMarker then
-		silentMarker = newDrawing("Square", {
-			Thickness = 1, Size = Vector2.new(8, 8),
-			Filled = true, Transparency = 1, Color = silentColor, Visible = false,
-		})
-	end
+	if not silentFovCircle then silentFovCircle = makeFovRing() end
+	if not silentMarker then silentMarker = makeMarker() end
 end
 
 -- cache raw method functions. getSilentTarget runs INSIDE the __namecall
@@ -2311,13 +2363,10 @@ local function silentStep()
 	if not cam then return end
 
 	if silentFovCircle then
-		silentFovCircle.Radius = silentFovRadius
-		silentFovCircle.Position = cam.ViewportSize / 2
-		silentFovCircle.Color = silentColor
-		silentFovCircle.Visible = silentFovOn
+		silentFovCircle:Update(silentFovRadius, cam.ViewportSize / 2, silentColor, silentFovOn)
 	end
 	if silentMarker then
-		local show = false
+		local center, show = nil, false
 		if silentShowTarget then
 			local target = getSilentTarget()
 			if target then
@@ -2326,13 +2375,12 @@ local function silentStep()
 				local root = (target.Parent and target.Parent.PrimaryPart) or target
 				local pos, inFront = worldToViewport(cam, root.Position)
 				if inFront then
-					silentMarker.Position = pos - silentMarker.Size / 2
-					silentMarker.Color = silentColor
+					center = pos
 					show = true
 				end
 			end
 		end
-		silentMarker.Visible = show
+		silentMarker:Update(center or Vector2.zero, silentColor, show)
 	end
 end
 
@@ -2348,8 +2396,8 @@ local function setSilent(on)
 			silentLoop:Disconnect()
 			silentLoop = nil
 		end
-		if silentFovCircle then silentFovCircle.Visible = false end
-		if silentMarker then silentMarker.Visible = false end
+		if silentFovCircle then silentFovCircle:SetVisible(false) end
+		if silentMarker then silentMarker:SetVisible(false) end
 	end
 end
 
@@ -2481,6 +2529,185 @@ local function setRagdoll(on)
 	end
 end
 
+-- --------------------------- walkfling --------------------------
+-- "Invisible" fling: instead of a visible spin, we pulse a huge velocity
+-- during the physics step (which flings anything you touch) and restore
+-- it before the frame renders, so your avatar just looks like it's
+-- walking. Physics-dependent — effectiveness varies by game.
+
+local walkflingOn = false
+local walkflingHb, walkflingRs
+
+local function stopWalkfling()
+	walkflingOn = false
+	if walkflingHb then walkflingHb:Disconnect() walkflingHb = nil end
+	if walkflingRs then walkflingRs:Disconnect() walkflingRs = nil end
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if hrp then hrp.AssemblyLinearVelocity = Vector3.zero end
+end
+
+local function startWalkfling()
+	if walkflingHb then walkflingHb:Disconnect() walkflingHb = nil end
+	if walkflingRs then walkflingRs:Disconnect() walkflingRs = nil end
+	walkflingOn = true
+	local savedVel
+	walkflingHb = RunService.Heartbeat:Connect(function()
+		local char = LocalPlayer.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if not hrp then return end
+		savedVel = hrp.AssemblyLinearVelocity
+		hrp.AssemblyLinearVelocity = savedVel * 10000 + Vector3.new(0, 10000, 0)
+	end)
+	walkflingRs = RunService.RenderStepped:Connect(function()
+		local char = LocalPlayer.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp and savedVel then
+			hrp.AssemblyLinearVelocity = savedVel
+		end
+	end)
+end
+
+-- --------------------------- anchor -----------------------------
+-- freeze / unfreeze your own character in place
+
+local function setAnchored(state)
+	local char = LocalPlayer.Character
+	if not char then return end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.Anchored = state
+		end
+	end
+end
+
+-- ------------------------- fullbright / light -------------------
+-- Fullbright washes the world to full brightness (see in the dark);
+-- the loop re-applies it because games change lighting over time.
+-- Light attaches a personal PointLight to your character.
+
+local fullbrightOn = false
+local fullbrightLoop
+
+local function applyFullbright()
+	pcall(function()
+		Lighting.Brightness = 2
+		Lighting.ClockTime = 12
+		Lighting.FogEnd = 1e9
+		Lighting.GlobalShadows = false
+		Lighting.Ambient = Color3.fromRGB(255, 255, 255)
+		Lighting.OutdoorAmbient = Color3.fromRGB(255, 255, 255)
+	end)
+end
+
+local function setFullbright(on)
+	fullbrightOn = on
+	if on then
+		applyFullbright()
+		if not fullbrightLoop then
+			fullbrightLoop = RunService.Heartbeat:Connect(function()
+				if fullbrightOn then applyFullbright() end
+			end)
+		end
+	else
+		if fullbrightLoop then
+			fullbrightLoop:Disconnect()
+			fullbrightLoop = nil
+		end
+	end
+end
+
+local personalLight
+local lightOn = false
+local lightRange = 60      -- Roblox hard-caps PointLight.Range at 60 studs
+local lightBrightness = 8  -- Brightness has no real ceiling; crank for "absurd"
+
+local function ensureLight()
+	if not personalLight then
+		personalLight = Instance.new("PointLight")
+		personalLight.Color = Color3.fromRGB(255, 255, 255)
+	end
+	personalLight.Range = lightRange
+	personalLight.Brightness = lightBrightness
+	return personalLight
+end
+
+local function setLight(on)
+	lightOn = on
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if on then
+		ensureLight()
+		if hrp then personalLight.Parent = hrp end
+	else
+		if personalLight then personalLight.Parent = nil end
+	end
+end
+
+local function setLightRange(v)
+	lightRange = v
+	if personalLight then personalLight.Range = v end
+end
+
+local function setLightBrightness(v)
+	lightBrightness = v
+	if personalLight then personalLight.Brightness = v end
+end
+
+-- --------------------------- spam chat --------------------------
+-- generic chat sender covering both the legacy chat remote and the
+-- modern TextChatService
+
+local function sendChat(msg)
+	local sent = pcall(function()
+		local events = game:GetService("ReplicatedStorage"):FindFirstChild("DefaultChatSystemChatEvents")
+		local say = events and events:FindFirstChild("SayMessageRequest")
+		if say then
+			say:FireServer(msg, "All")
+			return
+		end
+		error("no legacy")
+	end)
+	if not sent then
+		pcall(function()
+			local tcs = game:GetService("TextChatService")
+			local channels = tcs:FindFirstChild("TextChannels")
+			local channel = channels and (channels:FindFirstChild("RBXGeneral")
+				or channels:FindFirstChildWhichIsA("TextChannel"))
+			if channel then channel:SendAsync(msg) end
+		end)
+	end
+end
+
+local spamOn = false
+local spamMessage = ""
+
+local function setSpam(on)
+	spamOn = on
+	if on then
+		task.spawn(function()
+			while spamOn do
+				if spamMessage ~= "" then
+					sendChat(spamMessage)
+				end
+				task.wait(0.6)
+			end
+		end)
+	end
+end
+
+-- run an external loadstring, guarded so a bad fetch can't kill the menu
+local function runLoadstring(url)
+	task.spawn(function()
+		local ok, err = pcall(function()
+			return loadstring(game:HttpGet(url))()
+		end)
+		if not ok then
+			warn("[SmoothMenu] loadstring failed: " .. tostring(err))
+		end
+	end)
+end
+
 -- keep toggled features alive and drop stale noclip refs across respawns
 LocalPlayer.CharacterAdded:Connect(function(char)
 	table.clear(noclipSaved)
@@ -2499,7 +2726,7 @@ LocalPlayer.CharacterAdded:Connect(function(char)
 	if math.abs(workspace.Gravity - gravityValue) > 0.1 then
 		workspace.Gravity = gravityValue
 	end
-	if flyEnabled or flingEnabled or ragdollOn then
+	if flyEnabled or flingEnabled or walkflingOn or ragdollOn or lightOn then
 		char:WaitForChild("HumanoidRootPart", 10)
 		task.wait(0.15)
 		if flyEnabled then
@@ -2508,8 +2735,14 @@ LocalPlayer.CharacterAdded:Connect(function(char)
 		if flingEnabled then
 			startFling()
 		end
+		if walkflingOn then
+			startWalkfling()
+		end
 		if ragdollOn then
 			setRagdoll(true)
+		end
+		if lightOn then
+			setLight(true) -- re-attach the light to the new character
 		end
 	end
 end)
@@ -2606,13 +2839,17 @@ local function tableToColor(t)
 end
 
 -- ========================== menu setup ==========================
+-- wrapped in a function so all its locals live in their own register
+-- file — Luau -O0 (Potassium) caps a single function scope at 200 locals
+
+local function main()
 
 local menu = Menu.new("Infinite Yield")
 
 -- forward-declared control handles (wired below, used by config apply)
 local flyT, flySpeedS, noclipT, walkSpeedS, jumpPowerS
-local flingT, uiScaleS, espGroup, espTeamT
-local gravityS, ragdollT
+local flingT, walkflingT, uiScaleS, espGroup, espTeamT
+local gravityS, ragdollT, fullbrightT, lightT, lightRangeS, lightIntensityS, spamT, keepOpenT
 local aimbotT, fovOnT, fovRadiusS, wallCheckT, teamCheckT, smoothnessS
 local silentT, silentMethodD, silentTargetPartD, silentTeamT, silentWallT
 local silentFovT, silentFovS, silentShowT, silentHitS
@@ -2623,12 +2860,21 @@ local espSubs = {}
 local playerTab = menu:AddTab("Player")
 playerTab:AddLabel("RightShift or the floating bubble toggles the menu.")
 
+-- fly / fling / walkfling / ragdoll all fight over the character, so only
+-- one can be active — turning one on switches the others off
+local function soloMove(except)
+	for _, t in ipairs({ flyT, flingT, walkflingT, ragdollT }) do
+		if t and t ~= except and t:Get() then
+			t:Set(false)
+		end
+	end
+end
+
 playerTab:AddSection("Movement")
 flyT = playerTab:AddToggle("Fly", false, function(on)
 	flyEnabled = on
 	if on then
-		if flingT and flingT:Get() then flingT:Set(false) end
-		if ragdollT and ragdollT:Get() then ragdollT:Set(false) end
+		soloMove(flyT)
 		startFly()
 	else
 		stopFly()
@@ -2647,25 +2893,35 @@ jumpPowerS = playerTab:AddSlider("JumpPower", 50, 350, 50, setJumpPower)
 playerTab:AddSection("Character")
 gravityS = playerTab:AddSlider("Gravity", 0, 300, math.clamp(math.floor(gravityValue + 0.5), 0, 300), setGravity)
 ragdollT = playerTab:AddToggle("Ragdoll", false, function(on)
-	if on then
-		if flyT:Get() then flyT:Set(false) end
-		if flingT and flingT:Get() then flingT:Set(false) end
-	end
+	if on then soloMove(ragdollT) end
 	setRagdoll(on)
+end)
+playerTab:AddButton("Anchor", function()
+	setAnchored(true)
+end)
+playerTab:AddButton("Unanchor", function()
+	setAnchored(false)
 end)
 
 playerTab:AddSection("Fling")
 flingT = playerTab:AddToggle("Fling", false, function(on)
 	flingEnabled = on
 	if on then
-		if flyT:Get() then flyT:Set(false) end
-		if ragdollT and ragdollT:Get() then ragdollT:Set(false) end
+		soloMove(flingT)
 		startFling()
 	else
 		stopFling()
 	end
 end)
-playerTab:AddLabel("Spin fling — walk into people to launch them. High mass keeps you planted; no noclip so you won't sink through the map.")
+walkflingT = playerTab:AddToggle("Walkfling", false, function(on)
+	if on then
+		soloMove(walkflingT)
+		startWalkfling()
+	else
+		stopWalkfling()
+	end
+end)
+playerTab:AddLabel("Fling = visible spin. Walkfling = flings on contact while your avatar keeps walking normally. Walk into people to fling. No noclip, so you won't sink through the map.")
 
 playerTab:AddSection("Teleport")
 playerTab:AddButton("Give TP Tool", giveTpTool)
@@ -2686,7 +2942,14 @@ end
 espTeamT = visualsTab:AddToggle("Team Check", false, function(on)
 	espTeamCheck = on
 end)
-visualsTab:AddLabel("Tap the arrow to open ESP settings. Each part has its own toggle and color — tap a swatch to open the color picker. Team Check hides players on your team.")
+visualsTab:AddLabel("Tap the arrow to open ESP settings. Each part (Box / Shader / Outline / Health / Tracer / Distance) has its own toggle and color. Team Check hides players on your team.")
+
+visualsTab:AddSection("World")
+fullbrightT = visualsTab:AddToggle("Fullbright", false, setFullbright)
+lightT = visualsTab:AddToggle("Personal Light", false, setLight)
+lightRangeS = visualsTab:AddSlider("Light Range", 0, 60, 60, setLightRange)
+lightIntensityS = visualsTab:AddSlider("Light Intensity", 0, 100, 8, setLightBrightness)
+visualsTab:AddLabel("Fullbright washes the whole map to full brightness. Personal Light attaches a light to you — Range caps at 60 (Roblox limit), but Intensity has no ceiling, so crank it for an absurd blinding glow. For map-wide reach use Fullbright.")
 
 -- ---------------------------- Aimbot ----------------------------
 
@@ -2710,9 +2973,7 @@ end)
 teamCheckT = aimbotTab:AddToggle("Team Check", true, function(on)
 	aimTeamCheck = on
 end)
-aimbotTab:AddLabel(drawingOK
-	and "FOV Circle on: aims the closest target inside the circle. Off: locks the closest player to your crosshair."
-	or "No Drawing API on this executor — the FOV circle won't show, but aiming still works (closest to crosshair).")
+aimbotTab:AddLabel("FOV Circle on: aims the closest target inside the circle. Off: locks the closest player to your crosshair.")
 
 -- --------------------------- Silent Aim ---------------------------
 
@@ -2751,6 +3012,78 @@ silentTab:AddLabel(hookOK
 	and "Bends the game's own hit detection to the target near your aim. Set Method to match the game — try Raycast first, then the FindPartOnRay variants or Mouse. Works on mobile."
 	or "This executor has no hook API, so shots can't be redirected. FOV / target marker still display.")
 
+-- ----------------------------- Misc -----------------------------
+
+local miscTab = menu:AddTab("Misc")
+
+miscTab:AddSection("Command Bar")
+local cmdStatus
+local commands = {}
+local function reg(names, fn)
+	for _, n in ipairs(names) do
+		commands[n] = fn
+	end
+end
+reg({ "fly" }, function() flyT:Set(true) end)
+reg({ "unfly" }, function() flyT:Set(false) end)
+reg({ "noclip" }, function() noclipT:Set(true) end)
+reg({ "clip", "unnoclip" }, function() noclipT:Set(false) end)
+reg({ "fling" }, function() flingT:Set(true) end)
+reg({ "unfling" }, function() flingT:Set(false) end)
+reg({ "walkfling" }, function() walkflingT:Set(true) end)
+reg({ "unwalkfling" }, function() walkflingT:Set(false) end)
+reg({ "ragdoll" }, function() ragdollT:Set(true) end)
+reg({ "unragdoll" }, function() ragdollT:Set(false) end)
+reg({ "anchor" }, function() setAnchored(true) end)
+reg({ "unanchor" }, function() setAnchored(false) end)
+reg({ "fullbright", "fb" }, function() fullbrightT:Set(true) end)
+reg({ "unfullbright", "unfb" }, function() fullbrightT:Set(false) end)
+reg({ "light" }, function() lightT:Set(true) end)
+reg({ "unlight" }, function() lightT:Set(false) end)
+reg({ "aimbot" }, function() aimbotT:Set(true) end)
+reg({ "unaimbot" }, function() aimbotT:Set(false) end)
+reg({ "esp" }, function() espGroup.Toggle:Set(true) end)
+reg({ "unesp" }, function() espGroup.Toggle:Set(false) end)
+reg({ "silentaim", "silent" }, function() silentT:Set(true) end)
+reg({ "unsilent", "unsilentaim" }, function() silentT:Set(false) end)
+reg({ "tpua", "bring" }, function() tpUnanchored() end)
+reg({ "speed", "walkspeed", "ws" }, function(a) local n = tonumber(a[1]); if n then walkSpeedS:Set(n) end end)
+reg({ "jump", "jumppower", "jp" }, function(a) local n = tonumber(a[1]); if n then jumpPowerS:Set(n) end end)
+reg({ "gravity", "grav" }, function(a) local n = tonumber(a[1]); if n then gravityS:Set(n) end end)
+
+local function runCommand(text)
+	text = string.lower(text):gsub("^%s+", ""):gsub("%s+$", "")
+	if text == "" then return end
+	local parts = {}
+	for w in string.gmatch(text, "%S+") do
+		table.insert(parts, w)
+	end
+	local name = table.remove(parts, 1)
+	local fn = commands[name]
+	if not fn then
+		cmdStatus:Set('Unknown command: "' .. name .. '"')
+		return
+	end
+	local ok, err = pcall(fn, parts)
+	cmdStatus:Set(ok and ('Ran: ' .. name) or ('Error: ' .. tostring(err)))
+end
+
+miscTab:AddTextbox("Command", "type a command, then enter", runCommand)
+cmdStatus = miscTab:AddLabel("fly · noclip · fling · walkfling · ragdoll · anchor · unanchor · fullbright · light · aimbot · esp · silent · tpua · speed <n> · jump <n> · gravity <n> (prefix un- to turn off)")
+
+miscTab:AddSection("Chat")
+miscTab:AddTextbox("Spam Message", "message to spam", function(text)
+	spamMessage = text
+end)
+spamT = miscTab:AddToggle("Spam Chat", false, setSpam)
+miscTab:AddLabel("Repeats the message in chat about every 0.6s while on.")
+
+miscTab:AddSection("Scripts")
+miscTab:AddButton("Load Pastebin Script", function()
+	runLoadstring("https://pastebin.com/raw/3Rnd9rHf")
+end)
+miscTab:AddLabel("Runs loadstring(game:HttpGet('https://pastebin.com/raw/3Rnd9rHf'))()")
+
 -- ---------------------------- Settings ----------------------------
 
 local settingsTab = menu:AddTab("Settings")
@@ -2761,6 +3094,22 @@ uiScaleS = settingsTab:AddSlider("UI Scale %", 70, 130, 100, function(v)
 	if menu.Open then
 		tween(menu.Scale, 0.2, { Scale = menu.BaseScale })
 	end
+end)
+
+local keepMenuOpen = true
+keepOpenT = settingsTab:AddToggle("Keep Menu Open on Teleport", true, function(on)
+	keepMenuOpen = on
+end)
+-- respawns/teleports can clear GUIs; re-parent and restore the menu state
+LocalPlayer.CharacterAdded:Connect(function()
+	if not keepMenuOpen then return end
+	task.wait(0.2)
+	pcall(function()
+		if menu.Gui and menu.Gui.Parent == nil then
+			menu.Gui.Parent = getGuiParent()
+		end
+		menu:SetOpen(menu.Open)
+	end)
 end)
 
 settingsTab:AddSection("Configs")
@@ -2803,6 +3152,11 @@ local function collectConfig()
 		silentShow = silentShowT:Get(),
 		gravity = gravityS:Get(),
 		ragdoll = ragdollT:Get(),
+		fullbright = fullbrightT:Get(),
+		light = lightT:Get(),
+		lightRange = lightRangeS:Get(),
+		lightIntensity = lightIntensityS:Get(),
+		keepOpen = keepOpenT:Get(),
 	}
 end
 
@@ -2819,6 +3173,8 @@ local function applyConfig(cfg)
 	if type(cfg.silentMethod) == "string" then silentMethodD:Set(cfg.silentMethod) end
 	if type(cfg.silentTargetPart) == "string" then silentTargetPartD:Set(cfg.silentTargetPart) end
 	if type(cfg.gravity) == "number" then gravityS:Set(cfg.gravity) end
+	if type(cfg.lightRange) == "number" then lightRangeS:Set(cfg.lightRange) end
+	if type(cfg.lightIntensity) == "number" then lightIntensityS:Set(cfg.lightIntensity) end
 	silentMethod = silentMethodD:Get()
 	silentTargetPart = silentTargetPartD:Get()
 	noclipT:Set(cfg.noclip == true)
@@ -2834,6 +3190,9 @@ local function applyConfig(cfg)
 	silentShowT:Set(cfg.silentShow ~= false)
 	silentT:Set(cfg.silent == true)
 	ragdollT:Set(cfg.ragdoll == true)
+	fullbrightT:Set(cfg.fullbright == true)
+	lightT:Set(cfg.light == true)
+	keepOpenT:Set(cfg.keepOpen ~= false)
 	if type(cfg.esp) == "table" then
 		for _, key in ipairs(ESP_ORDER) do
 			local saved = cfg.esp[key]
@@ -2894,17 +3253,25 @@ settingsTab:AddSection("Danger Zone")
 settingsTab:AddButton("Destroy Menu", function()
 	flyT:Set(false)
 	flingT:Set(false)
+	walkflingT:Set(false)
 	noclipT:Set(false)
 	espGroup.Toggle:Set(false)
 	aimbotT:Set(false)
 	silentT:Set(false)
 	ragdollT:Set(false)
+	fullbrightT:Set(false)
+	lightT:Set(false)
+	spamT:Set(false)
 	for _, d in ipairs({ fovCircle, silentFovCircle, silentMarker }) do
 		if d then
-			pcall(function() d:Remove() end)
+			pcall(function() d:Destroy() end)
 		end
 	end
 	fovCircle, silentFovCircle, silentMarker = nil, nil, nil
+	if visualsGui then
+		visualsGui:Destroy()
+		visualsGui = nil
+	end
 	if espGui then
 		espGui:Destroy()
 	end
@@ -2912,5 +3279,9 @@ settingsTab:AddButton("Destroy Menu", function()
 end)
 
 menu:SetOpen(true)
+
+end
+
+main()
 
 return Menu
