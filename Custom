@@ -6,18 +6,22 @@
     blurred backdrop does NOT block game input.
 
     Tabs (Player is shown first, with the command bar at the top):
-      Player   — command bar, Fly, Noclip, WalkSpeed, JumpPower, Gravity,
-                 FOV, Ragdoll, Swim(air), Sit, Anchor/Unanchor, Fling,
-                 Walkfling, TP Tool, tpua. Slider values are click-to-type.
+      Player   — command bar, Fly, Noclip, Infinite Jump, Float, WalkSpeed,
+                 JumpPower, Gravity, FOV, Ragdoll, Swim(air), Sit, Anchor,
+                 Reach, Fling, Walkfling, TP Tool, tpua. Slider values are
+                 click-to-type; movement toggles are mutually exclusive.
       Visuals  — Player ESP (Box/Shader/Outline/Health/Tracer/Distance),
-                 team check, Fullbright, Personal Light (range + intensity)
+                 team check, Fullbright, Personal Light, Hide Nametags
       Aimbot   — FOV circle, wall check, team check, smoothness slider
       Silent Aim — method, hit chance, FOV circle, wall/team check, marker
+      Players  — target selector, teleport to player, fling player, walk to,
+                 orbit (speed/dist), bunny fling, XYZ teleport
       Misc     — spam chat, "FE Invisible" loader button
       Settings — UI scale, keep-open, config save/load by name, destroy
 
-    Command bar: type e.g. "fly 5", "light 3000 1", "jump 200", "fov 90",
-    "fullbright", "unfly". un- prefix disables; numbers set values.
+    Command bar: e.g. "fly 5", "light 3000 1", "jump 200", "fov 90",
+    "orbit 5 10", "reach 20", "float", "walkto", "flingplayer", "bunny".
+    un- prefix disables; numbers set values.
 
     Library API:
         local menu = Menu.new("Title")
@@ -192,21 +196,6 @@ function Menu.new(title)
 		DisplayOrder = 999,
 	}, getGuiParent())
 
-	-- dim layer behind the window; Active=false so game input passes through
-	self.Backdrop = make("Frame", {
-		Size = UDim2.fromScale(1, 1),
-		BackgroundColor3 = Color3.new(0, 0, 0),
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		Active = false,
-		Visible = false,
-		ZIndex = 1,
-	}, self.Gui)
-
-	-- world blur behind the menu
-	pcall(function()
-		self.Blur = make("BlurEffect", { Size = 0, Name = "SmoothMenuBlur" }, Lighting)
-	end)
 
 	-- size the window to the screen so it fits phones and desktops alike
 	local camera = workspace.CurrentCamera
@@ -378,7 +367,7 @@ function Menu.new(title)
 		ClipsDescendants = true,
 	}, self.Main)
 
-	self:_makeFloatButton()
+	self:_makeFloatBar()
 	self:_bindDrag()
 	self:_bindToggleKey()
 
@@ -386,61 +375,137 @@ function Menu.new(title)
 end
 
 -- floating bubble: tap to open/close the menu, drag to reposition it
-function Menu:_makeFloatButton()
-	local btn = make("TextButton", {
-		Size = UDim2.fromOffset(50, 50),
-		Position = UDim2.new(0, 14, 0.4, 0),
+-- when the menu is minimized this floating command bar replaces the old
+-- bubble: type a quick command (with clickable autocomplete predictions),
+-- or tap the ≡ handle to open the full menu. Drag the handle to move it.
+-- Wiring: self.RunCommand and self.CommandNames are set from main() once
+-- the command registry exists.
+function Menu:_makeFloatBar()
+	local bar = make("Frame", {
+		Size = UDim2.fromOffset(270, 38),
+		Position = UDim2.new(0, 14, 0.35, 0),
 		BackgroundColor3 = Theme.TopBar,
+		BorderSizePixel = 0,
+		ZIndex = 3,
+	}, self.Gui)
+	round(bar, 8)
+	edge(bar, 0.6, Theme.Accent)
+	self.FloatBar = bar
+
+	local openBtn = make("TextButton", {
+		Size = UDim2.fromOffset(34, 30),
+		Position = UDim2.fromOffset(4, 4),
+		BackgroundColor3 = Theme.Element,
 		Text = "≡",
 		TextColor3 = Theme.Accent,
 		Font = Enum.Font.Code,
-		TextSize = 26,
+		TextSize = 20,
 		AutoButtonColor = false,
-		ZIndex = 3,
-	}, self.Gui)
-	round(btn)
-	edge(btn, 0.6, Theme.Accent)
-	self.FloatBtn = btn
+		ZIndex = 4,
+	}, bar)
+	round(openBtn, 6)
 
-	local dragging = false
-	local moved = false
-	local dragStart, basePos, dragInput
+	local cmdBox = make("TextBox", {
+		Size = UDim2.new(1, -46, 1, -8),
+		Position = UDim2.fromOffset(42, 4),
+		BackgroundTransparency = 1,
+		Text = "",
+		PlaceholderText = "command…",
+		PlaceholderColor3 = Theme.SubText,
+		TextColor3 = Theme.Text,
+		Font = Enum.Font.Code,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ClearTextOnFocus = false,
+		ZIndex = 4,
+	}, bar)
 
-	table.insert(self._conns, btn.InputBegan:Connect(function(input)
+	-- autocomplete list, stacked under the bar
+	local sugg = make("Frame", {
+		Size = UDim2.new(1, 0, 0, 0),
+		Position = UDim2.fromOffset(0, 42),
+		BackgroundTransparency = 1,
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Visible = false,
+		ZIndex = 4,
+	}, bar)
+	make("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, sugg)
+
+	local function clearSugg()
+		for _, c in ipairs(sugg:GetChildren()) do
+			if c:IsA("TextButton") then c:Destroy() end
+		end
+		sugg.Visible = false
+	end
+
+	local function updateSugg()
+		clearSugg()
+		local names = self.CommandNames
+		if not names then return end
+		local partial = string.match(string.lower(cmdBox.Text), "^(%S+)")
+		if not partial or #partial == 0 then return end
+		local shown = 0
+		for _, name in ipairs(names) do
+			if name ~= partial and string.sub(name, 1, #partial) == partial then
+				shown = shown + 1
+				local b = make("TextButton", {
+					Size = UDim2.new(1, 0, 0, 26),
+					BackgroundColor3 = Theme.Element,
+					Text = "  " .. name,
+					TextColor3 = Theme.Text,
+					Font = Enum.Font.Code,
+					TextSize = 13,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					AutoButtonColor = false,
+					ZIndex = 4,
+					LayoutOrder = shown,
+				}, sugg)
+				round(b, 6)
+				edge(b, 0.85)
+				b.MouseButton1Click:Connect(function()
+					cmdBox.Text = name .. " "
+					cmdBox:CaptureFocus()
+					cmdBox.CursorPosition = #cmdBox.Text + 1
+					updateSugg()
+				end)
+				if shown >= 6 then break end
+			end
+		end
+		sugg.Visible = shown > 0
+	end
+
+	cmdBox:GetPropertyChangedSignal("Text"):Connect(updateSugg)
+	cmdBox.FocusLost:Connect(function(enterPressed)
+		if enterPressed then
+			if self.RunCommand then self.RunCommand(cmdBox.Text) end
+			cmdBox.Text = ""
+		end
+		task.delay(0.12, clearSugg) -- delay so a suggestion tap still registers
+	end)
+
+	-- the ≡ handle drags the bar, or taps to open the full menu
+	local dragging, moved, dragStart, basePos, dragInput = false, false, nil, nil, nil
+	table.insert(self._conns, openBtn.InputBegan:Connect(function(input)
 		if isPress(input) and not dragging then
-			dragging = true
-			moved = false
-			dragInput = input
-			dragStart = input.Position
-			basePos = btn.Position
-			tween(btn, 0.1, { Size = UDim2.fromOffset(44, 44) }, Enum.EasingStyle.Quad)
+			dragging, moved, dragInput = true, false, input
+			dragStart, basePos = input.Position, bar.Position
 		end
 	end))
-
 	table.insert(self._conns, UserInputService.InputChanged:Connect(function(input)
 		if dragging and isMove(input) and sameDrag(dragInput, input) then
 			local delta = input.Position - dragStart
-			if delta.Magnitude > 10 then
-				moved = true
-			end
+			if delta.Magnitude > 10 then moved = true end
 			if moved then
-				btn.Position = UDim2.new(
+				bar.Position = UDim2.new(
 					basePos.X.Scale, basePos.X.Offset + delta.X,
-					basePos.Y.Scale, basePos.Y.Offset + delta.Y
-				)
+					basePos.Y.Scale, basePos.Y.Offset + delta.Y)
 			end
 		end
 	end))
-
 	table.insert(self._conns, UserInputService.InputEnded:Connect(function(input)
 		if dragging and isPress(input) and sameDrag(dragInput, input) then
-			dragging = false
-			dragInput = nil
-			tween(btn, 0.25, { Size = UDim2.fromOffset(50, 50) }, Enum.EasingStyle.Back)
-			-- a press that never moved is a tap → toggle the menu
-			if not moved then
-				self:SetOpen(not self.Open)
-			end
+			dragging, dragInput = false, nil
+			if not moved then self:SetOpen(true) end
 		end
 	end))
 end
@@ -495,26 +560,18 @@ end
 function Menu:SetOpen(open)
 	self.Open = open
 	if open then
+		-- no dim / no blur: the menu is a floating panel so the game stays
+		-- fully visible and playable while it's open
 		self.Root.Visible = true
-		self.Backdrop.Visible = true
-		tween(self.Backdrop, 0.3, { BackgroundTransparency = 0.5 })
-		if self.Blur then
-			tween(self.Blur, 0.3, { Size = 12 })
-		end
+		if self.FloatBar then self.FloatBar.Visible = false end
 		tween(self.Scale, 0.45, { Scale = self.BaseScale }, Enum.EasingStyle.Back)
-		tween(self.FloatBtn, 0.2, { TextColor3 = Theme.SubText })
 	else
-		tween(self.FloatBtn, 0.2, { TextColor3 = Theme.Accent })
-		tween(self.Backdrop, 0.25, { BackgroundTransparency = 1 })
-		if self.Blur then
-			tween(self.Blur, 0.25, { Size = 0 })
-		end
+		if self.FloatBar then self.FloatBar.Visible = true end
 		local t = tween(self.Scale, 0.25, { Scale = 0 })
 		t.Completed:Connect(function(state)
 			-- guard: a re-open mid-shrink cancels this tween; only hide on a clean finish
 			if state == Enum.PlaybackState.Completed then
 				self.Root.Visible = false
-				self.Backdrop.Visible = false
 			end
 		end)
 	end
@@ -837,9 +894,6 @@ end
 function Menu:Destroy()
 	for _, conn in ipairs(self._conns) do
 		conn:Disconnect()
-	end
-	if self.Blur then
-		pcall(function() self.Blur:Destroy() end)
 	end
 	self.Gui:Destroy()
 end
@@ -1655,6 +1709,38 @@ local function setJumpPower(v)
 	end
 end
 
+-- walkspeed jitter: constantly wobble WalkSpeed within ±5 of the slider
+-- value, so it never sits at a static number (anti-detection). Self-heals
+-- across respawns since it re-reads the humanoid each frame.
+local wsJitterOn = false
+local wsJitterLoop
+
+local function setWsJitter(on)
+	wsJitterOn = on
+	if on then
+		if not wsJitterLoop then
+			wsJitterLoop = RunService.Heartbeat:Connect(function()
+				if not wsJitterOn then return end
+				local char = LocalPlayer.Character
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				if hum then
+					hum.WalkSpeed = math.max(0, walkSpeedValue + math.random(-5, 5))
+				end
+			end)
+		end
+	else
+		if wsJitterLoop then
+			wsJitterLoop:Disconnect()
+			wsJitterLoop = nil
+		end
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			hum.WalkSpeed = walkSpeedValue
+		end
+	end
+end
+
 -- ----------------------------- noclip -----------------------------
 -- driven only by the user toggle now (fling no longer noclips — that
 -- was what dropped the player through the floor and out of the map)
@@ -2317,6 +2403,14 @@ local silentColor = Color3.fromRGB(140, 150, 255)
 
 local silentLoop, silentFovCircle, silentMarker
 
+-- Index Bypass (default ON): the risky global __index metamethod hook (only
+-- used by the "Mouse.Hit/Target" method) is NOT installed while this is on,
+-- so an index-metamethod detector finds nothing at join. Turn it off to use
+-- the Mouse method (the other silent-aim methods don't need __index).
+local indexBypassOn = true
+local indexHookInstalled = false
+local ensureIndexHook -- assigned after the hooks are set up
+
 local function ensureSilentDrawings()
 	if not silentFovCircle then silentFovCircle = makeFovRing() end
 	if not silentMarker then silentMarker = makeMarker() end
@@ -2418,6 +2512,10 @@ local function setSilent(on)
 	silentEnabled = on
 	if on then
 		ensureSilentDrawings()
+		-- only install the __index hook if the Mouse method needs it
+		if silentMethod == SILENT_MOUSE and ensureIndexHook then
+			ensureIndexHook()
+		end
 		if not silentLoop then
 			silentLoop = RunService.RenderStepped:Connect(silentStep)
 		end
@@ -2439,6 +2537,11 @@ local newcclosureFn = (typeof(newcclosure) == "function") and newcclosure
 local hookOK = typeof(hookmetamethod) == "function"
 	and typeof(getnamecallmethod) == "function"
 
+-- namecall bypass: when on, swallow client-side Kick / Teleport-out calls
+-- so a LOCAL anticheat script can't boot you (server-side kicks can't be
+-- stopped from the client — nothing can do that)
+local namecallBypassOn = false
+
 local function chanceHits()
 	return math.random(1, 100) <= silentHitChance
 end
@@ -2457,6 +2560,13 @@ if hookOK then
 	local oldNamecall
 	oldNamecall = hookmetamethod(game, "__namecall", newcclosureFn(function(...)
 		local self = ...
+		if namecallBypassOn and not checkCallerFn() then
+			local m = getnamecallmethod()
+			if m == "Kick" or m == "Teleport" or m == "TeleportToPlaceInstance"
+				or m == "TeleportToPrivateServer" or m == "TeleportToSpawnByName" then
+				return nil -- block the client-side boot
+			end
+		end
 		if silentEnabled and self == workspace and not checkCallerFn() then
 			local method = getnamecallmethod()
 			if method == silentMethod and chanceHits() then
@@ -2479,8 +2589,14 @@ if hookOK then
 		end
 		return oldNamecall(...)
 	end))
+end
 
-	-- __index: spoof Mouse.Hit / Mouse.Target for games that read the mouse
+-- lazy __index hook — spoofs Mouse.Hit / Mouse.Target, installed only on
+-- demand (Mouse method used + Index Bypass off), NOT at load, so an
+-- index-metamethod detector sees a clean metatable when you join
+ensureIndexHook = function()
+	if indexHookInstalled or indexBypassOn or not hookOK then return end
+	indexHookInstalled = true
 	local Mouse = LocalPlayer:GetMouse()
 	local oldIndex
 	oldIndex = hookmetamethod(game, "__index", newcclosureFn(function(self, key)
@@ -2688,8 +2804,12 @@ local function sitDown()
 	if hum then hum.Sit = true end
 end
 
--- "swim in the air": keep forcing the Swimming state so you can swim-move
--- (including upward) through the air with WASD / the joystick
+-- "swim in the air": move freely in 3D like flying — point the camera and
+-- move (space / jump goes up). The earlier version just called ChangeState
+-- once per frame, but the humanoid's state machine kept dropping straight
+-- back into Freefall, so you never actually swam. Fix: DISABLE the Freefall
+-- / FallingDown states so Swimming sticks, then force it each Stepped
+-- (before physics). Re-applied every frame so it survives respawns.
 local swimOn = false
 local swimLoop
 
@@ -2697,12 +2817,16 @@ local function setSwim(on)
 	swimOn = on
 	if on then
 		if not swimLoop then
-			swimLoop = RunService.Heartbeat:Connect(function()
+			swimLoop = RunService.Stepped:Connect(function()
 				if not swimOn then return end
 				local c = LocalPlayer.Character
 				local h = c and c:FindFirstChildOfClass("Humanoid")
 				if h then
-					pcall(function() h:ChangeState(Enum.HumanoidStateType.Swimming) end)
+					pcall(function()
+						h:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
+						h:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+						h:ChangeState(Enum.HumanoidStateType.Swimming)
+					end)
 				end
 			end)
 		end
@@ -2714,7 +2838,11 @@ local function setSwim(on)
 		local c = LocalPlayer.Character
 		local h = c and c:FindFirstChildOfClass("Humanoid")
 		if h then
-			pcall(function() h:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+			pcall(function()
+				h:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
+				h:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+				h:ChangeState(Enum.HumanoidStateType.GettingUp)
+			end)
 		end
 	end
 end
@@ -2810,6 +2938,366 @@ local function runLoadstring(url)
 	end)
 end
 
+-- --------------------- targeted-player features -----------------
+-- a shared target chosen from a dropdown, used by fling / walkto /
+-- orbit / teleport / bunny fling
+
+local targetPlayerName = nil
+
+local function otherPlayers()
+	local t = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			table.insert(t, plr.Name)
+		end
+	end
+	return t
+end
+
+local function getTargetHrp()
+	if not targetPlayerName then return nil end
+	local plr = Players:FindFirstChild(targetPlayerName)
+	local char = plr and plr.Character
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function myHrpHum()
+	local char = LocalPlayer.Character
+	return char and char:FindFirstChild("HumanoidRootPart"),
+		char and char:FindFirstChildOfClass("Humanoid")
+end
+
+-- remote fling: overlap the target and whip velocity back and forth so the
+-- huge momentum flings THEM, then return to where you started
+local flingBusy = false
+
+local function flingPlayer()
+	if flingBusy then return end
+	local tHrp = getTargetHrp()
+	local hrp, hum = myHrpHum()
+	if not (tHrp and hrp and hum) then return end
+	flingBusy = true
+	task.spawn(function()
+		local origin = hrp.CFrame
+		hum.PlatformStand = true
+		for _ = 1, 24 do
+			if not (hrp.Parent and tHrp.Parent and flingBusy) then break end
+			hrp.CFrame = tHrp.CFrame
+			hrp.AssemblyLinearVelocity = Vector3.new(9999, 9999, 9999)
+			RunService.Heartbeat:Wait()
+			if not (hrp.Parent and tHrp.Parent) then break end
+			hrp.CFrame = tHrp.CFrame
+			hrp.AssemblyLinearVelocity = Vector3.new(-9999, -9999, -9999)
+			RunService.Heartbeat:Wait()
+		end
+		if hrp.Parent then
+			hrp.CFrame = origin
+			hrp.AssemblyLinearVelocity = Vector3.zero
+		end
+		if hum then hum.PlatformStand = false end
+		flingBusy = false
+	end)
+end
+
+-- teleport to the target / to raw coordinates
+local function tpToTarget()
+	local tHrp = getTargetHrp()
+	local hrp = select(1, myHrpHum())
+	if tHrp and hrp then
+		hrp.CFrame = tHrp.CFrame + Vector3.new(0, 0, 3)
+	end
+end
+
+local function tpToCoords(x, y, z)
+	local hrp = select(1, myHrpHum())
+	if hrp and x and y and z then
+		hrp.CFrame = CFrame.new(x, y, z)
+	end
+end
+
+-- walk continuously toward the target (real humanoid pathing)
+local walkToOn = false
+local walkToLoop
+
+local function setWalkTo(on)
+	walkToOn = on
+	if on then
+		if not walkToLoop then
+			walkToLoop = RunService.Heartbeat:Connect(function()
+				if not walkToOn then return end
+				local tHrp = getTargetHrp()
+				local _, hum = myHrpHum()
+				if tHrp and hum then
+					hum:MoveTo(tHrp.Position)
+				end
+			end)
+		end
+	else
+		if walkToLoop then
+			walkToLoop:Disconnect()
+			walkToLoop = nil
+		end
+	end
+end
+
+-- orbit the target: circle around at a given angular speed and distance
+local orbitOn = false
+local orbitSpeed = 5
+local orbitDist = 12
+local orbitAngle = 0
+local orbitLoop
+
+local function setOrbit(on)
+	orbitOn = on
+	if on then
+		if not orbitLoop then
+			orbitLoop = RunService.Heartbeat:Connect(function(dt)
+				if not orbitOn then return end
+				local tHrp = getTargetHrp()
+				local hrp = select(1, myHrpHum())
+				if tHrp and hrp then
+					orbitAngle = orbitAngle + orbitSpeed * dt
+					local off = Vector3.new(math.cos(orbitAngle) * orbitDist, 0,
+						math.sin(orbitAngle) * orbitDist)
+					hrp.CFrame = CFrame.new(tHrp.Position + off, tHrp.Position)
+				end
+			end)
+		end
+	else
+		if orbitLoop then
+			orbitLoop:Disconnect()
+			orbitLoop = nil
+		end
+	end
+end
+
+-- spam jump: hold the character jumping continuously (used by bunny fling)
+local spamJumpOn = false
+local spamJumpLoop
+
+local function setSpamJump(on)
+	spamJumpOn = on
+	if on then
+		if not spamJumpLoop then
+			spamJumpLoop = RunService.Heartbeat:Connect(function()
+				if not spamJumpOn then return end
+				local _, hum = myHrpHum()
+				if hum then
+					hum.Jump = true
+				end
+			end)
+		end
+	else
+		if spamJumpLoop then
+			spamJumpLoop:Disconnect()
+			spamJumpLoop = nil
+		end
+	end
+end
+
+-- ------------------------ reach / hitbox ------------------------
+-- grow the held tool's Handle so it hits from further; originals are
+-- saved and restored on off
+
+local reachOn = false
+local reachSize = 12
+local reachLoop
+local reachSaved = {}
+
+local function setReach(on)
+	reachOn = on
+	if on then
+		if not reachLoop then
+			reachLoop = RunService.Heartbeat:Connect(function()
+				if not reachOn then return end
+				local char = LocalPlayer.Character
+				if not char then return end
+				for _, tool in ipairs(char:GetChildren()) do
+					if tool:IsA("Tool") then
+						local handle = tool:FindFirstChild("Handle")
+						if handle and handle:IsA("BasePart") then
+							if reachSaved[handle] == nil then
+								reachSaved[handle] = handle.Size
+							end
+							handle.Size = Vector3.new(reachSize, reachSize, reachSize)
+						end
+					end
+				end
+			end)
+		end
+	else
+		if reachLoop then
+			reachLoop:Disconnect()
+			reachLoop = nil
+		end
+		for handle, size in pairs(reachSaved) do
+			if handle.Parent then
+				handle.Size = size
+			end
+		end
+		table.clear(reachSaved)
+	end
+end
+
+-- ------------------------- hide nametags ------------------------
+
+local hideNameOn = false
+local hideNameLoop
+
+local function setHideNametags(on)
+	hideNameOn = on
+	if on then
+		if not hideNameLoop then
+			local acc = 0
+			hideNameLoop = RunService.Heartbeat:Connect(function(dt)
+				acc = acc + dt
+				if acc < 0.5 or not hideNameOn then return end
+				acc = 0
+				for _, plr in ipairs(Players:GetPlayers()) do
+					local char = plr.Character
+					local hum = char and char:FindFirstChildOfClass("Humanoid")
+					if hum then
+						hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+					end
+				end
+			end)
+		end
+	else
+		if hideNameLoop then
+			hideNameLoop:Disconnect()
+			hideNameLoop = nil
+		end
+		for _, plr in ipairs(Players:GetPlayers()) do
+			local char = plr.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if hum then
+				pcall(function()
+					hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.Viewer
+				end)
+			end
+		end
+	end
+end
+
+-- ---------------------- float / infinite jump -------------------
+
+local floatOn = false
+local floatLoop, floatPlatform
+local floatWasJumping = false
+
+local function placeFloatPlatform(hrp)
+	if not floatPlatform or not floatPlatform.Parent then
+		floatPlatform = Instance.new("Part")
+		floatPlatform.Name = "SmoothMenuFloat"
+		floatPlatform.Size = Vector3.new(8, 1, 8)
+		floatPlatform.Anchored = true
+		floatPlatform.CanCollide = true
+		floatPlatform.Transparency = 0.6
+		floatPlatform.Color = Color3.fromRGB(255, 255, 255)
+		floatPlatform.Parent = workspace
+	end
+	floatPlatform.CFrame = CFrame.new(hrp.Position - Vector3.new(0, 3.2, 0))
+end
+
+local function setFloat(on)
+	floatOn = on
+	if on then
+		floatWasJumping = false
+		if not floatLoop then
+			floatLoop = RunService.Heartbeat:Connect(function()
+				if not floatOn then return end
+				local hrp, hum = myHrpHum()
+				if not (hrp and hum) then return end
+				local jumping = hum:GetState() == Enum.HumanoidStateType.Jumping
+				if jumping and not floatWasJumping then
+					-- a fresh jump: drop a platform under you shortly after,
+					-- so you land higher and can jump again to climb
+					task.delay(0.35, function()
+						if floatOn and hrp.Parent then
+							placeFloatPlatform(hrp)
+						end
+					end)
+				end
+				floatWasJumping = jumping
+			end)
+		end
+	else
+		if floatLoop then
+			floatLoop:Disconnect()
+			floatLoop = nil
+		end
+		if floatPlatform then
+			floatPlatform:Destroy()
+			floatPlatform = nil
+		end
+	end
+end
+
+local infJumpOn = false
+
+UserInputService.JumpRequest:Connect(function()
+	if infJumpOn then
+		local _, hum = myHrpHum()
+		if hum then
+			pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+		end
+	end
+end)
+
+local function setInfJump(on)
+	infJumpOn = on
+end
+
+-- ----------------------- anti-detection -------------------------
+-- Best-effort, CLIENT-SIDE only. None of this can defeat a server-side
+-- anticheat — nothing running on your client can. It targets the common
+-- LOCAL-script detections (kick calls, the Adonis client).
+
+local function setNamecallBypass(on)
+	namecallBypassOn = on
+end
+
+-- Adonis bypass: neutralise the Adonis admin/anticheat CLIENT — disable &
+-- destroy its local scripts / GUIs and clear its known global tables, so
+-- its client-side detections stop running. Version-dependent, best-effort.
+local function adonisBypass()
+	local removed = 0
+	pcall(function()
+		local containers = {
+			LocalPlayer:FindFirstChild("PlayerGui"),
+			LocalPlayer:FindFirstChild("PlayerScripts"),
+			game:FindFirstChild("CoreGui"),
+		}
+		local ok, hui = pcall(function()
+			return typeof(gethui) == "function" and gethui() or nil
+		end)
+		if ok and hui then table.insert(containers, hui) end
+		for _, c in ipairs(containers) do
+			if c then
+				for _, v in ipairs(c:GetDescendants()) do
+					local n = string.lower(v.Name)
+					if string.find(n, "adonis", 1, true)
+						or (v:IsA("LocalScript") and (n == "loader" or n == "client")) then
+						pcall(function()
+							if v:IsA("BaseScript") then v.Disabled = true end
+							v:Destroy()
+						end)
+						removed = removed + 1
+					end
+				end
+			end
+		end
+		-- clear Adonis client globals so anything cached stops detecting
+		if typeof(getgenv) == "function" then
+			local env = getgenv()
+			for _, key in ipairs({ "client", "Adonis", "service", "Variables" }) do
+				pcall(function() env[key] = nil end)
+			end
+		end
+	end)
+	return removed
+end
+
 -- keep toggled features alive and drop stale noclip refs across respawns
 LocalPlayer.CharacterAdded:Connect(function(char)
 	table.clear(noclipSaved)
@@ -2850,95 +3338,110 @@ LocalPlayer.CharacterAdded:Connect(function(char)
 end)
 
 -- ---------------------------- configs ----------------------------
+-- File IO wrapped in an IIFE so its 9 locals collapse to a single chunk
+-- local (cfgIO). Luau -O0 caps each function scope at 200 locals, and the
+-- chunk was at the limit — this keeps the inner locals in their own scope.
 
-local CONFIG_FOLDER = "SmoothMenu"
-local canFiles = typeof(writefile) == "function"
-	and typeof(readfile) == "function"
-	and typeof(listfiles) == "function"
-	and typeof(isfolder) == "function"
-	and typeof(makefolder) == "function"
-	and typeof(isfile) == "function"
+local cfgIO = (function()
+	local CONFIG_FOLDER = "SmoothMenu"
+	local canFiles = typeof(writefile) == "function"
+		and typeof(readfile) == "function"
+		and typeof(listfiles) == "function"
+		and typeof(isfolder) == "function"
+		and typeof(makefolder) == "function"
+		and typeof(isfile) == "function"
 
--- in-memory fallback (survives re-execution while injected via getgenv)
-local memConfigs = {}
-if typeof(getgenv) == "function" then
-	local env = getgenv()
-	env.SmoothMenuConfigs = env.SmoothMenuConfigs or {}
-	memConfigs = env.SmoothMenuConfigs
-end
+	-- in-memory fallback (survives re-execution while injected via getgenv)
+	local memConfigs = {}
+	if typeof(getgenv) == "function" then
+		local env = getgenv()
+		env.SmoothMenuConfigs = env.SmoothMenuConfigs or {}
+		memConfigs = env.SmoothMenuConfigs
+	end
 
-local function sanitizeName(name)
-	name = tostring(name or ""):gsub("[^%w%-_ ]", "")
-	name = name:gsub("^%s+", ""):gsub("%s+$", "")
-	return name
-end
+	local function sanitizeName(name)
+		name = tostring(name or ""):gsub("[^%w%-_ ]", "")
+		name = name:gsub("^%s+", ""):gsub("%s+$", "")
+		return name
+	end
 
-local function listConfigs()
-	local names = {}
-	if canFiles then
-		pcall(function()
-			if isfolder(CONFIG_FOLDER) then
-				for _, path in ipairs(listfiles(CONFIG_FOLDER)) do
-					local name = tostring(path):match("([^/\\]+)%.json$")
-					if name then
-						table.insert(names, name)
+	local function listConfigs()
+		local names = {}
+		if canFiles then
+			pcall(function()
+				if isfolder(CONFIG_FOLDER) then
+					for _, path in ipairs(listfiles(CONFIG_FOLDER)) do
+						local name = tostring(path):match("([^/\\]+)%.json$")
+						if name then
+							table.insert(names, name)
+						end
 					end
 				end
+			end)
+		else
+			for name in pairs(memConfigs) do
+				table.insert(names, name)
 			end
-		end)
-	else
-		for name in pairs(memConfigs) do
-			table.insert(names, name)
 		end
+		table.sort(names)
+		return names
 	end
-	table.sort(names)
-	return names
-end
 
-local function writeConfig(name, json)
-	if canFiles then
-		local ok, err = pcall(function()
-			if not isfolder(CONFIG_FOLDER) then
-				makefolder(CONFIG_FOLDER)
-			end
-			writefile(CONFIG_FOLDER .. "/" .. name .. ".json", json)
-		end)
-		return ok, err
+	local function writeConfig(name, json)
+		if canFiles then
+			local ok, err = pcall(function()
+				if not isfolder(CONFIG_FOLDER) then
+					makefolder(CONFIG_FOLDER)
+				end
+				writefile(CONFIG_FOLDER .. "/" .. name .. ".json", json)
+			end)
+			return ok, err
+		end
+		memConfigs[name] = json
+		return true
 	end
-	memConfigs[name] = json
-	return true
-end
 
-local function readConfig(name)
-	if canFiles then
-		local ok, json = pcall(function()
-			local path = CONFIG_FOLDER .. "/" .. name .. ".json"
-			if isfile(path) then
-				return readfile(path)
-			end
-			return nil
-		end)
-		return ok and json or nil
+	local function readConfig(name)
+		if canFiles then
+			local ok, json = pcall(function()
+				local path = CONFIG_FOLDER .. "/" .. name .. ".json"
+				if isfile(path) then
+					return readfile(path)
+				end
+				return nil
+			end)
+			return ok and json or nil
+		end
+		return memConfigs[name]
 	end
-	return memConfigs[name]
-end
 
-local function colorToTable(c)
+	local function colorToTable(c)
+		return {
+			R = math.floor(c.R * 255 + 0.5),
+			G = math.floor(c.G * 255 + 0.5),
+			B = math.floor(c.B * 255 + 0.5),
+		}
+	end
+
+	local function tableToColor(t)
+		if type(t) ~= "table" then return nil end
+		return Color3.fromRGB(
+			math.clamp(tonumber(t.R) or 255, 0, 255),
+			math.clamp(tonumber(t.G) or 255, 0, 255),
+			math.clamp(tonumber(t.B) or 255, 0, 255)
+		)
+	end
+
 	return {
-		R = math.floor(c.R * 255 + 0.5),
-		G = math.floor(c.G * 255 + 0.5),
-		B = math.floor(c.B * 255 + 0.5),
+		canFiles = canFiles,
+		sanitize = sanitizeName,
+		list = listConfigs,
+		write = writeConfig,
+		read = readConfig,
+		colorToTable = colorToTable,
+		tableToColor = tableToColor,
 	}
-end
-
-local function tableToColor(t)
-	if type(t) ~= "table" then return nil end
-	return Color3.fromRGB(
-		math.clamp(tonumber(t.R) or 255, 0, 255),
-		math.clamp(tonumber(t.G) or 255, 0, 255),
-		math.clamp(tonumber(t.B) or 255, 0, 255)
-	)
-end
+end)()
 
 -- ========================== menu setup ==========================
 -- wrapped in a function so all its locals live in their own register
@@ -2952,7 +3455,8 @@ local menu = Menu.new("Infinite Yield")
 local flyT, flySpeedS, noclipT, walkSpeedS, jumpPowerS
 local flingT, walkflingT, uiScaleS, espGroup, espTeamT
 local gravityS, ragdollT, fullbrightT, lightT, lightRangeS, lightIntensityS, spamT, keepOpenT
-local fovS, swimT
+local fovS, swimT, floatT, infJumpT, reachT, reachS, hideNameT, wsJitterT
+local targetDrop, walkToT, orbitT, orbitSpeedS, orbitDistS, bunnyT, namecallBypassT, indexBypassT
 local aimbotT, fovOnT, fovRadiusS, wallCheckT, teamCheckT, smoothnessS
 local silentT, silentMethodD, silentTargetPartD, silentTeamT, silentWallT
 local silentFovT, silentFovS, silentShowT, silentHitS
@@ -2999,6 +3503,31 @@ do
 	reg({ "jump", "jumppower", "jp" }, function(a) local n = tonumber(a[1]) if n then jumpPowerS:Set(n) end end)
 	reg({ "gravity", "grav" }, function(a) local n = tonumber(a[1]) if n then gravityS:Set(n) end end)
 	reg({ "fov" }, function(a) local n = tonumber(a[1]) if n then fovS:Set(n) end end)
+	reg({ "infjump", "infinitejump" }, function() infJumpT:Set(true) end)
+	reg({ "uninfjump" }, function() infJumpT:Set(false) end)
+	reg({ "float" }, function() floatT:Set(true) end)
+	reg({ "unfloat" }, function() floatT:Set(false) end)
+	reg({ "reach" }, function(a) local n = tonumber(a[1]) if n then reachS:Set(n) end reachT:Set(true) end)
+	reg({ "unreach" }, function() reachT:Set(false) end)
+	reg({ "hidenames", "hidenametags" }, function() hideNameT:Set(true) end)
+	reg({ "shownames" }, function() hideNameT:Set(false) end)
+	reg({ "tp", "tptarget", "goto" }, function() tpToTarget() end)
+	reg({ "flingplayer", "flingtarget" }, function() flingPlayer() end)
+	reg({ "walkto" }, function() walkToT:Set(true) end)
+	reg({ "unwalkto" }, function() walkToT:Set(false) end)
+	reg({ "orbit" }, function(a)
+		local s = tonumber(a[1]) if s then orbitSpeedS:Set(s) end
+		local d = tonumber(a[2]) if d then orbitDistS:Set(d) end
+		orbitT:Set(true)
+	end)
+	reg({ "unorbit" }, function() orbitT:Set(false) end)
+	reg({ "bunny", "bunnyfling" }, function() bunnyT:Set(true) end)
+	reg({ "unbunny" }, function() bunnyT:Set(false) end)
+	reg({ "wsjitter", "jitter" }, function() wsJitterT:Set(true) end)
+	reg({ "unwsjitter", "unjitter" }, function() wsJitterT:Set(false) end)
+	reg({ "namecallbypass", "ncbypass" }, function() namecallBypassT:Set(true) end)
+	reg({ "unnamecallbypass", "unncbypass" }, function() namecallBypassT:Set(false) end)
+	reg({ "adonis", "adonisbypass" }, function() adonisBypass() end)
 end
 
 local function runCommand(text)
@@ -3020,6 +3549,15 @@ local function runCommand(text)
 	end
 end
 
+-- sorted command names for the floating bar's autocomplete predictions
+local commandNames = {}
+for name in pairs(commands) do
+	table.insert(commandNames, name)
+end
+table.sort(commandNames)
+menu.CommandNames = commandNames
+menu.RunCommand = runCommand
+
 -- ---------------------------- Player ----------------------------
 
 local playerTab = menu:AddTab("Player")
@@ -3031,7 +3569,7 @@ cmdStatus = playerTab:AddLabel("Type a command + enter. un- prefix turns things 
 -- fly / fling / walkfling / ragdoll all fight over the character, so only
 -- one can be active — turning one on switches the others off
 local function soloMove(except)
-	for _, t in ipairs({ flyT, flingT, walkflingT, ragdollT }) do
+	for _, t in ipairs({ flyT, flingT, walkflingT, ragdollT, swimT }) do
 		if t and t ~= except and t:Get() then
 			t:Set(false)
 		end
@@ -3055,7 +3593,10 @@ noclipT = playerTab:AddToggle("Noclip", false, function(on)
 	noclipUser = on
 	updateNoclip()
 end)
+infJumpT = playerTab:AddToggle("Infinite Jump", false, setInfJump)
+floatT = playerTab:AddToggle("Float (jump platform)", false, setFloat)
 walkSpeedS = playerTab:AddSlider("WalkSpeed", 16, 200, 16, setWalkSpeed, true)
+wsJitterT = playerTab:AddToggle("WalkSpeed Jitter (±5)", false, setWsJitter)
 jumpPowerS = playerTab:AddSlider("JumpPower", 50, 350, 50, setJumpPower, true)
 
 playerTab:AddSection("Character")
@@ -3065,13 +3606,22 @@ ragdollT = playerTab:AddToggle("Ragdoll", false, function(on)
 	if on then soloMove(ragdollT) end
 	setRagdoll(on)
 end)
-swimT = playerTab:AddToggle("Swim (air)", false, setSwim)
+swimT = playerTab:AddToggle("Swim (air)", false, function(on)
+	if on then soloMove(swimT) end
+	setSwim(on)
+end)
 playerTab:AddButton("Sit", sitDown)
 playerTab:AddButton("Anchor", function()
 	setAnchored(true)
 end)
 playerTab:AddButton("Unanchor", function()
 	setAnchored(false)
+end)
+
+playerTab:AddSection("Combat")
+reachT = playerTab:AddToggle("Reach (held item)", false, setReach)
+reachS = playerTab:AddSlider("Reach Size", 4, 60, 12, function(v)
+	reachSize = v
 end)
 
 playerTab:AddSection("Fling")
@@ -3122,6 +3672,9 @@ lightRangeS = visualsTab:AddSlider("Light Range", 0, 60, 60, setLightRange, true
 lightIntensityS = visualsTab:AddSlider("Light Intensity", 0, 100, 8, setLightBrightness, true)
 visualsTab:AddLabel("Fullbright washes the whole map to full brightness. Personal Light attaches a light to you — Range caps at 60 (Roblox limit), but Intensity has no ceiling, so crank it for an absurd blinding glow. For map-wide reach use Fullbright.")
 
+visualsTab:AddSection("Players")
+hideNameT = visualsTab:AddToggle("Hide Nametags", false, setHideNametags)
+
 -- ---------------------------- Aimbot ----------------------------
 
 local aimbotTab = menu:AddTab("Aimbot")
@@ -3153,6 +3706,9 @@ silentTab:AddSection("Silent Aim")
 silentT = silentTab:AddToggle("Silent Aim", false, setSilent)
 silentMethodD = silentTab:AddDropdown("Method", SILENT_METHODS, silentMethod, function(m)
 	silentMethod = m
+	if silentT and silentT:Get() and m == SILENT_MOUSE then
+		ensureIndexHook()
+	end
 end)
 silentTargetPartD = silentTab:AddDropdown("Target Part", TARGET_PARTS, silentTargetPart, function(p)
 	silentTargetPart = p
@@ -3183,6 +3739,51 @@ silentTab:AddLabel(hookOK
 	and "Bends the game's own hit detection to the target near your aim. Set Method to match the game — try Raycast first, then the FindPartOnRay variants or Mouse. Works on mobile."
 	or "This executor has no hook API, so shots can't be redirected. FOV / target marker still display.")
 
+-- ---------------------------- Players ----------------------------
+
+local playersTab = menu:AddTab("Players")
+
+playersTab:AddSection("Target")
+targetDrop = playersTab:AddDropdown("Target Player", otherPlayers, nil, function(name)
+	targetPlayerName = name
+end)
+playersTab:AddButton("Teleport to Player", tpToTarget)
+playersTab:AddButton("Fling Player", flingPlayer)
+
+playersTab:AddSection("Follow / Orbit")
+walkToT = playersTab:AddToggle("Walk To Player", false, setWalkTo)
+orbitT = playersTab:AddToggle("Orbit Player", false, setOrbit)
+orbitSpeedS = playersTab:AddSlider("Orbit Speed", 1, 30, 5, function(v)
+	orbitSpeed = v
+end)
+orbitDistS = playersTab:AddSlider("Orbit Distance", 3, 50, 12, function(v)
+	orbitDist = v
+end)
+
+playersTab:AddSection("Bunny Fling")
+bunnyT = playersTab:AddToggle("Bunny Fling Target", false, function(on)
+	if on then
+		setGravity(1000)
+		setSpamJump(true)
+		walkflingT:Set(true)
+		walkToT:Set(true)
+	else
+		setSpamJump(false)
+		walkflingT:Set(false)
+		walkToT:Set(false)
+		setGravity(gravityS:Get())
+	end
+end)
+playersTab:AddLabel("Bunny Fling: gravity 1000 + auto-jump + walkfling + walk to the target — hop-flings them. Pick a Target above first.")
+
+playersTab:AddSection("Teleport (XYZ)")
+local xBox = playersTab:AddTextbox("X", "0", nil)
+local yBox = playersTab:AddTextbox("Y", "0", nil)
+local zBox = playersTab:AddTextbox("Z", "0", nil)
+playersTab:AddButton("Teleport to XYZ", function()
+	tpToCoords(tonumber(xBox:Get()), tonumber(yBox:Get()), tonumber(zBox:Get()))
+end)
+
 -- ----------------------------- Misc -----------------------------
 
 local miscTab = menu:AddTab("Misc")
@@ -3199,6 +3800,22 @@ miscTab:AddButton("FE Invisible", function()
 	runLoadstring("https://pastebin.com/raw/3Rnd9rHf")
 end)
 miscTab:AddLabel("Loads the FE Invisible script.")
+
+miscTab:AddSection("Anti-Detection")
+namecallBypassT = miscTab:AddToggle("Namecall Bypass", false, setNamecallBypass)
+indexBypassT = miscTab:AddToggle("Index Bypass", true, function(on)
+	indexBypassOn = on
+	-- turning it off + on Mouse method installs the __index hook now
+	if not on and silentT and silentT:Get() and silentMethod == SILENT_MOUSE then
+		ensureIndexHook()
+	end
+end)
+local acStatus = miscTab:AddLabel("")
+miscTab:AddButton("Adonis Bypass", function()
+	local n = adonisBypass()
+	acStatus:Set("Adonis bypass ran — neutralized " .. n .. " object(s).")
+end)
+miscTab:AddLabel("CLIENT-SIDE ONLY. Namecall Bypass swallows local Kick / Teleport-out calls. Index Bypass (on) keeps the __index hook off so index-detectors find nothing (turn off only to use the Mouse silent-aim method). Adonis Bypass strips the Adonis client. None of this stops a server-side kick.")
 
 -- ---------------------------- Settings ----------------------------
 
@@ -3237,7 +3854,7 @@ local function collectConfig()
 	for _, key in ipairs(ESP_ORDER) do
 		esp[key] = {
 			Enabled = espParts[key].Enabled,
-			Color = colorToTable(espParts[key].Color),
+			Color = cfgIO.colorToTable(espParts[key].Color),
 		}
 	end
 	return {
@@ -3268,6 +3885,14 @@ local function collectConfig()
 		silentShow = silentShowT:Get(),
 		gravity = gravityS:Get(),
 		fov = fovS:Get(),
+		infJump = infJumpT:Get(),
+		float = floatT:Get(),
+		reach = reachT:Get(),
+		reachSize = reachS:Get(),
+		hideNames = hideNameT:Get(),
+		wsJitter = wsJitterT:Get(),
+		namecallBypass = namecallBypassT:Get(),
+		indexBypass = indexBypassT:Get(),
 		ragdoll = ragdollT:Get(),
 		fullbright = fullbrightT:Get(),
 		light = lightT:Get(),
@@ -3291,6 +3916,14 @@ local function applyConfig(cfg)
 	if type(cfg.silentTargetPart) == "string" then silentTargetPartD:Set(cfg.silentTargetPart) end
 	if type(cfg.gravity) == "number" then gravityS:Set(cfg.gravity) end
 	if type(cfg.fov) == "number" then fovS:Set(cfg.fov) end
+	if type(cfg.reachSize) == "number" then reachS:Set(cfg.reachSize) end
+	infJumpT:Set(cfg.infJump == true)
+	floatT:Set(cfg.float == true)
+	reachT:Set(cfg.reach == true)
+	hideNameT:Set(cfg.hideNames == true)
+	wsJitterT:Set(cfg.wsJitter == true)
+	namecallBypassT:Set(cfg.namecallBypass == true)
+	indexBypassT:Set(cfg.indexBypass ~= false)
 	if type(cfg.lightRange) == "number" then lightRangeS:Set(cfg.lightRange) end
 	if type(cfg.lightIntensity) == "number" then lightIntensityS:Set(cfg.lightIntensity) end
 	silentMethod = silentMethodD:Get()
@@ -3316,7 +3949,7 @@ local function applyConfig(cfg)
 			local saved = cfg.esp[key]
 			if type(saved) == "table" then
 				espParts[key].Enabled = saved.Enabled == true
-				local color = tableToColor(saved.Color)
+				local color = cfgIO.tableToColor(saved.Color)
 				if color then
 					espParts[key].Color = color
 				end
@@ -3330,25 +3963,25 @@ local function applyConfig(cfg)
 end
 
 local cfgNameBox = settingsTab:AddTextbox("Config Name", "my-config", nil)
-local cfgDrop = settingsTab:AddDropdown("Saved Configs", listConfigs, nil, nil)
+local cfgDrop = settingsTab:AddDropdown("Saved Configs", cfgIO.list, nil, nil)
 
 settingsTab:AddButton("Save Config", function()
-	local name = sanitizeName(cfgNameBox:Get())
+	local name = cfgIO.sanitize(cfgNameBox:Get())
 	if name == "" then
 		cfgStatus:Set("Type a config name first.")
 		return
 	end
-	local ok = writeConfig(name, HttpService:JSONEncode(collectConfig()))
+	local ok = cfgIO.write(name, HttpService:JSONEncode(collectConfig()))
 	cfgStatus:Set(ok and ('Saved "' .. name .. '"') or "Save failed.")
 end)
 
 settingsTab:AddButton("Load Config", function()
-	local name = sanitizeName(cfgDrop:Get() or cfgNameBox:Get())
+	local name = cfgIO.sanitize(cfgDrop:Get() or cfgNameBox:Get())
 	if name == "" then
 		cfgStatus:Set("Pick a saved config (or type its name).")
 		return
 	end
-	local json = readConfig(name)
+	local json = cfgIO.read(name)
 	if not json then
 		cfgStatus:Set('No config named "' .. name .. '".')
 		return
@@ -3363,7 +3996,7 @@ settingsTab:AddButton("Load Config", function()
 	end
 end)
 
-cfgStatus = settingsTab:AddLabel(canFiles
+cfgStatus = settingsTab:AddLabel(cfgIO.canFiles
 	and "Configs save to the executor's workspace folder."
 	or "No file access — configs last until you rejoin.")
 
@@ -3378,6 +4011,15 @@ settingsTab:AddButton("Destroy Menu", function()
 	silentT:Set(false)
 	ragdollT:Set(false)
 	swimT:Set(false)
+	infJumpT:Set(false)
+	floatT:Set(false)
+	reachT:Set(false)
+	hideNameT:Set(false)
+	walkToT:Set(false)
+	orbitT:Set(false)
+	bunnyT:Set(false)
+	wsJitterT:Set(false)
+	namecallBypassT:Set(false)
 	fullbrightT:Set(false)
 	lightT:Set(false)
 	spamT:Set(false)
