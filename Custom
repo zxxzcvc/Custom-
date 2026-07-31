@@ -5,21 +5,19 @@
     bubble (mobile). Drag the top bar to move the window. The dimmed /
     blurred backdrop does NOT block game input.
 
-    Tabs:
-      Player   — Fly, Noclip, WalkSpeed, JumpPower, Fling, TP Tool,
-                 TP Unanchored (tpua) with a target player selector
-      Visuals  — Player ESP (Box / Shader / Outline / Health / Tracer,
-                 each toggleable + color-pickable via the arrow panel)
+    Tabs (Player is shown first, with the command bar at the top):
+      Player   — command bar, Fly, Noclip, WalkSpeed, JumpPower, Gravity,
+                 FOV, Ragdoll, Swim(air), Sit, Anchor/Unanchor, Fling,
+                 Walkfling, TP Tool, tpua. Slider values are click-to-type.
+      Visuals  — Player ESP (Box/Shader/Outline/Health/Tracer/Distance),
+                 team check, Fullbright, Personal Light (range + intensity)
       Aimbot   — FOV circle, wall check, team check, smoothness slider
-      Silent Aim — method, hit chance, FOV circle, wall/team check,
-                 target marker (bends the game's hit detection, no camera move)
-      Misc     — command bar, spam chat, load-pastebin-script button
+      Silent Aim — method, hit chance, FOV circle, wall/team check, marker
+      Misc     — spam chat, "FE Invisible" loader button
       Settings — UI scale, keep-open, config save/load by name, destroy
 
-    Player: Fly, Noclip, WalkSpeed, JumpPower, Gravity, Ragdoll,
-    Anchor/Unanchor, Fling, Walkfling, TP tool, tpua.
-    Visuals: Player ESP (Box/Shader/Outline/Health/Tracer/Distance),
-    Fullbright, Personal Light.
+    Command bar: type e.g. "fly 5", "light 3000 1", "jump 200", "fov 90",
+    "fullbright", "unfly". un- prefix disables; numbers set values.
 
     Library API:
         local menu = Menu.new("Title")
@@ -42,18 +40,19 @@ local HttpService      = game:GetService("HttpService")
 
 local TOGGLE_KEY = Enum.KeyCode.RightShift
 
+-- monochrome black & white palette
 local Theme = {
-	Bg        = Color3.fromRGB(23, 23, 29),
-	BgLow     = Color3.fromRGB(17, 17, 22),
-	TopBar    = Color3.fromRGB(29, 29, 37),
-	Sidebar   = Color3.fromRGB(18, 18, 24),
-	Element   = Color3.fromRGB(33, 33, 42),
-	Hover     = Color3.fromRGB(45, 45, 57),
-	Off       = Color3.fromRGB(52, 52, 64),
-	Accent    = Color3.fromRGB(132, 140, 255),
-	AccentDim = Color3.fromRGB(86, 94, 200),
-	Text      = Color3.fromRGB(245, 245, 250),
-	SubText   = Color3.fromRGB(148, 150, 166),
+	Bg        = Color3.fromRGB(16, 16, 16),
+	BgLow     = Color3.fromRGB(8, 8, 8),
+	TopBar    = Color3.fromRGB(22, 22, 22),
+	Sidebar   = Color3.fromRGB(11, 11, 11),
+	Element   = Color3.fromRGB(27, 27, 27),
+	Hover     = Color3.fromRGB(44, 44, 44),
+	Off       = Color3.fromRGB(58, 58, 58),
+	Accent    = Color3.fromRGB(240, 240, 240),
+	AccentDim = Color3.fromRGB(150, 150, 150),
+	Text      = Color3.fromRGB(245, 245, 245),
+	SubText   = Color3.fromRGB(140, 140, 140),
 	Stroke    = Color3.fromRGB(255, 255, 255),
 }
 
@@ -68,8 +67,13 @@ local function make(class, props, parent)
 	return inst
 end
 
+-- angular look: radius corners are capped small (3px); no-arg still = circle
+-- (toggle knobs, float bubble, FOV ring use the circle form)
 local function round(inst, radius)
-	return make("UICorner", { CornerRadius = UDim.new(radius and 0 or 1, radius or 0) }, inst)
+	if not radius then
+		return make("UICorner", { CornerRadius = UDim.new(1, 0) }, inst)
+	end
+	return make("UICorner", { CornerRadius = UDim.new(0, math.min(radius, 3)) }, inst)
 end
 
 local function edge(inst, transparency, color)
@@ -83,7 +87,7 @@ end
 
 -- a down-chevron built from two rotated bars — pure Frames always
 -- render, unlike Unicode triangle glyphs which show as tofu boxes in
--- Gotham. Rotate the returned holder 180° to flip it up.
+-- most Roblox fonts. Rotate the returned holder 180° to flip it up.
 local function chevron(parent, size, color, zindex)
 	local z = zindex or 1
 	local holder = make("Frame", {
@@ -297,7 +301,7 @@ function Menu.new(title)
 		BackgroundTransparency = 1,
 		Text = title or "Menu",
 		TextColor3 = Theme.Text,
-		Font = Enum.Font.GothamBold,
+		Font = Enum.Font.Code,
 		TextSize = 17,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		ZIndex = 3,
@@ -309,7 +313,7 @@ function Menu.new(title)
 		BackgroundColor3 = Theme.Element,
 		Text = "×",
 		TextColor3 = Theme.Text,
-		Font = Enum.Font.GothamBold,
+		Font = Enum.Font.Code,
 		TextSize = 20,
 		AutoButtonColor = false,
 		ZIndex = 3,
@@ -389,7 +393,7 @@ function Menu:_makeFloatButton()
 		BackgroundColor3 = Theme.TopBar,
 		Text = "≡",
 		TextColor3 = Theme.Accent,
-		Font = Enum.Font.GothamBold,
+		Font = Enum.Font.Code,
 		TextSize = 26,
 		AutoButtonColor = false,
 		ZIndex = 3,
@@ -533,7 +537,7 @@ function Menu:AddTab(name)
 		BackgroundTransparency = 1,
 		Text = name,
 		TextColor3 = Theme.SubText,
-		Font = Enum.Font.GothamMedium,
+		Font = Enum.Font.Code,
 		TextSize = 14,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		AutoButtonColor = false,
@@ -653,7 +657,7 @@ function Menu:_ensurePicker()
 		BackgroundTransparency = 1,
 		Text = "Pick a color",
 		TextColor3 = Theme.SubText,
-		Font = Enum.Font.Gotham,
+		Font = Enum.Font.Code,
 		TextSize = 12,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		ZIndex = 22,
@@ -737,7 +741,7 @@ function Menu:_ensurePicker()
 		BackgroundColor3 = Theme.Accent,
 		Text = "Done",
 		TextColor3 = Color3.fromRGB(20, 20, 26),
-		Font = Enum.Font.GothamBold,
+		Font = Enum.Font.Code,
 		TextSize = 14,
 		AutoButtonColor = false,
 		ZIndex = 22,
@@ -870,7 +874,7 @@ function Tab:AddSection(text)
 		BackgroundTransparency = 1,
 		Text = string.upper(text),
 		TextColor3 = Theme.SubText,
-		Font = Enum.Font.GothamBold,
+		Font = Enum.Font.Code,
 		TextSize = 11,
 		TextXAlignment = Enum.TextXAlignment.Left,
 	}, row)
@@ -894,7 +898,7 @@ function Tab:AddLabel(text)
 		BackgroundTransparency = 1,
 		Text = text,
 		TextColor3 = Theme.SubText,
-		Font = Enum.Font.Gotham,
+		Font = Enum.Font.Code,
 		TextSize = 13,
 		TextWrapped = true,
 		TextXAlignment = Enum.TextXAlignment.Left,
@@ -913,7 +917,7 @@ function Tab:AddButton(text, callback)
 		BackgroundTransparency = 1,
 		Text = text,
 		TextColor3 = Theme.Text,
-		Font = Enum.Font.GothamMedium,
+		Font = Enum.Font.Code,
 		TextSize = 14,
 		AutoButtonColor = false,
 	}, row)
@@ -962,15 +966,19 @@ local function buildPill(parent, xOffset, w, hgt, knobSize, state, headerH)
 		Size = UDim2.fromOffset(knobSize, knobSize),
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.new(0, state and onX or pad, 0.5, 0),
-		BackgroundColor3 = Theme.Text,
+		-- knob inverts so it stays visible: dark on the white ON track,
+		-- light on the gray OFF track
+		BackgroundColor3 = state and Theme.Bg or Theme.Text,
 		BorderSizePixel = 0,
 	}, track)
 	round(knob)
 	local function render(on)
 		tween(track, 0.25, { BackgroundColor3 = on and Theme.Accent or Theme.Off })
 		tween(glow, 0.25, { Transparency = on and 0.35 or 1 })
-		tween(knob, 0.3, { Position = UDim2.new(0, on and onX or pad, 0.5, 0) },
-			Enum.EasingStyle.Back)
+		tween(knob, 0.3, {
+			Position = UDim2.new(0, on and onX or pad, 0.5, 0),
+			BackgroundColor3 = on and Theme.Bg or Theme.Text,
+		}, Enum.EasingStyle.Back)
 	end
 	return track, render
 end
@@ -985,7 +993,7 @@ function Tab:AddToggle(text, default, callback)
 		BackgroundTransparency = 1,
 		Text = text,
 		TextColor3 = Theme.Text,
-		Font = Enum.Font.GothamMedium,
+		Font = Enum.Font.Code,
 		TextSize = 14,
 		TextXAlignment = Enum.TextXAlignment.Left,
 	}, row)
@@ -1021,35 +1029,43 @@ function Tab:AddToggle(text, default, callback)
 	}
 end
 
-function Tab:AddSlider(text, min, max, default, callback)
+-- `over` = true lets the value chip accept typed numbers beyond `max`
+-- (the knob just pins to the end); drag still snaps within min..max
+function Tab:AddSlider(text, min, max, default, callback, over)
 	local row = self:_row(58)
-	local value = math.clamp(default or min, min, max)
+	local UPPER = over and 1e7 or max
+	local LOWER = over and 0 or min
+	local value = math.clamp(default or min, LOWER, UPPER)
 
 	make("TextLabel", {
-		Size = UDim2.new(1, -80, 0, 24),
+		Size = UDim2.new(1, -86, 0, 24),
 		Position = UDim2.fromOffset(12, 5),
 		BackgroundTransparency = 1,
 		Text = text,
 		TextColor3 = Theme.Text,
-		Font = Enum.Font.GothamMedium,
+		Font = Enum.Font.Code,
 		TextSize = 14,
 		TextXAlignment = Enum.TextXAlignment.Left,
 	}, row)
 
 	local chip = make("Frame", {
-		Size = UDim2.fromOffset(44, 22),
-		Position = UDim2.new(1, -54, 0, 6),
+		Size = UDim2.fromOffset(60, 22),
+		Position = UDim2.new(1, -70, 0, 6),
 		BackgroundColor3 = Theme.Bg,
 		BorderSizePixel = 0,
 	}, row)
 	round(chip, 6)
-	local valueLabel = make("TextLabel", {
+	-- editable value: tap to type any number
+	local box = make("TextBox", {
 		Size = UDim2.fromScale(1, 1),
 		BackgroundTransparency = 1,
 		Text = tostring(value),
 		TextColor3 = Theme.Text,
-		Font = Enum.Font.GothamMedium,
+		Font = Enum.Font.Code,
 		TextSize = 12,
+		ClearTextOnFocus = false,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextTruncate = Enum.TextTruncate.AtEnd,
 	}, chip)
 
 	local track = make("Frame", {
@@ -1060,7 +1076,7 @@ function Tab:AddSlider(text, min, max, default, callback)
 	}, row)
 	round(track, 3)
 
-	local startAlpha = (value - min) / (max - min)
+	local startAlpha = math.clamp((value - min) / (max - min), 0, 1)
 	local fill = make("Frame", {
 		Size = UDim2.new(startAlpha, 0, 1, 0),
 		BackgroundColor3 = Theme.Accent,
@@ -1081,41 +1097,56 @@ function Tab:AddSlider(text, min, max, default, callback)
 	}, track)
 	round(knob)
 
-	-- force fires the callback even when the value is unchanged, so
-	-- Load Config can re-apply a setting the game reset (e.g. respawn)
-	local function setFromAlpha(alpha, animTime, force)
-		alpha = math.clamp(alpha, 0, 1)
-		local newValue = math.floor(min + alpha * (max - min) + 0.5)
-		local snapped = (newValue - min) / (max - min)
-		tween(fill, animTime, { Size = UDim2.new(snapped, 0, 1, 0) }, Enum.EasingStyle.Quad)
-		tween(knob, animTime, { Position = UDim2.new(snapped, 0, 0.5, 0) }, Enum.EasingStyle.Quad)
-		if newValue ~= value or force then
-			value = newValue
-			valueLabel.Text = tostring(value)
-			if callback then
-				task.spawn(callback, value)
-			end
+	local function render(animTime)
+		local alpha = math.clamp((value - min) / (max - min), 0, 1)
+		tween(fill, animTime, { Size = UDim2.new(alpha, 0, 1, 0) }, Enum.EasingStyle.Quad)
+		tween(knob, animTime, { Position = UDim2.new(alpha, 0, 0.5, 0) }, Enum.EasingStyle.Quad)
+		if not box:IsFocused() then
+			box.Text = tostring(value)
 		end
 	end
+
+	-- forceFire fires the callback even when unchanged, so Load Config /
+	-- typed input re-applies a setting the game may have reset
+	local function commit(v, forceFire, animTime)
+		v = math.clamp(math.floor(v + 0.5), LOWER, UPPER)
+		local changed = v ~= value
+		value = v
+		render(animTime or 0.12)
+		if (changed or forceFire) and callback then
+			task.spawn(callback, value)
+		end
+	end
+
+	box.FocusLost:Connect(function()
+		local n = tonumber(box.Text)
+		if n then
+			commit(n, true)
+		else
+			box.Text = tostring(value)
+		end
+	end)
 
 	local sliding = false
 	local slideInput
 	local pendingInput, pendingStart
 
-	local function alphaFromInput(input)
-		return (input.Position.X - track.AbsolutePosition.X) / track.AbsoluteSize.X
+	local function valueFromInput(input)
+		local a = math.clamp((input.Position.X - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+		return min + a * (max - min)
 	end
 
 	local function engage(input)
 		sliding = true
 		slideInput = input
 		tween(knob, 0.15, { Size = UDim2.fromOffset(20, 20) })
-		setFromAlpha(alphaFromInput(input), 0.1)
+		commit(valueFromInput(input), false, 0.1)
 	end
 
+	-- hit area covers only the bottom (track), leaving the chip tappable
 	local hit = make("TextButton", {
-		Size = UDim2.new(1, 0, 0, 36),
-		Position = UDim2.new(0, 0, 1, -36),
+		Size = UDim2.new(1, 0, 0, 28),
+		Position = UDim2.new(0, 0, 1, -28),
 		BackgroundTransparency = 1,
 		Text = "",
 	}, row)
@@ -1139,14 +1170,13 @@ function Tab:AddSlider(text, min, max, default, callback)
 				pendingInput = nil
 			end
 		elseif sliding and isMove(input) and sameDrag(slideInput, input) then
-			setFromAlpha(alphaFromInput(input), 0.06)
+			commit(valueFromInput(input), false, 0.06)
 		end
 	end))
 	table.insert(self.Menu._conns, UserInputService.InputEnded:Connect(function(input)
 		if pendingInput and input == pendingInput then
-			-- a still tap on the track sets the value directly
 			pendingInput = nil
-			setFromAlpha(alphaFromInput(input), 0.15)
+			commit(valueFromInput(input), false, 0.15)
 		end
 		if sliding and isPress(input) and sameDrag(slideInput, input) then
 			sliding = false
@@ -1157,7 +1187,7 @@ function Tab:AddSlider(text, min, max, default, callback)
 
 	return {
 		Set = function(_, newValue)
-			setFromAlpha((math.clamp(newValue, min, max) - min) / (max - min), 0.2, true)
+			commit(tonumber(newValue) or value, true, 0.2)
 		end,
 		Get = function()
 			return value
@@ -1174,7 +1204,7 @@ function Tab:AddTextbox(text, placeholder, callback)
 		BackgroundTransparency = 1,
 		Text = text,
 		TextColor3 = Theme.Text,
-		Font = Enum.Font.GothamMedium,
+		Font = Enum.Font.Code,
 		TextSize = 14,
 		TextXAlignment = Enum.TextXAlignment.Left,
 	}, row)
@@ -1196,7 +1226,7 @@ function Tab:AddTextbox(text, placeholder, callback)
 		PlaceholderText = placeholder or "",
 		PlaceholderColor3 = Theme.SubText,
 		TextColor3 = Theme.Text,
-		Font = Enum.Font.Gotham,
+		Font = Enum.Font.Code,
 		TextSize = 13,
 		ClearTextOnFocus = false,
 		TextXAlignment = Enum.TextXAlignment.Left,
@@ -1233,7 +1263,7 @@ function Tab:AddDropdown(text, options, default, callback)
 		BackgroundTransparency = 1,
 		Text = text,
 		TextColor3 = Theme.Text,
-		Font = Enum.Font.GothamMedium,
+		Font = Enum.Font.Code,
 		TextSize = 14,
 		TextXAlignment = Enum.TextXAlignment.Left,
 	}, row)
@@ -1251,7 +1281,7 @@ function Tab:AddDropdown(text, options, default, callback)
 		BackgroundTransparency = 1,
 		Text = value and tostring(value) or "...",
 		TextColor3 = Theme.Text,
-		Font = Enum.Font.Gotham,
+		Font = Enum.Font.Code,
 		TextSize = 13,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextTruncate = Enum.TextTruncate.AtEnd,
@@ -1315,7 +1345,7 @@ function Tab:AddDropdown(text, options, default, callback)
 				BackgroundColor3 = Theme.Bg,
 				Text = tostring(opt),
 				TextColor3 = tostring(opt) == tostring(value) and Theme.Accent or Theme.Text,
-				Font = Enum.Font.Gotham,
+				Font = Enum.Font.Code,
 				TextSize = 13,
 				AutoButtonColor = false,
 				LayoutOrder = i,
@@ -1379,7 +1409,7 @@ function Tab:AddToggleConfig(text, default, callback)
 		BackgroundTransparency = 1,
 		Text = text,
 		TextColor3 = Theme.Text,
-		Font = Enum.Font.GothamMedium,
+		Font = Enum.Font.Code,
 		TextSize = 14,
 		TextXAlignment = Enum.TextXAlignment.Left,
 	}, row)
@@ -1470,7 +1500,7 @@ function Tab:AddToggleConfig(text, default, callback)
 			BackgroundTransparency = 1,
 			Text = name,
 			TextColor3 = Theme.SubText,
-			Font = Enum.Font.GothamMedium,
+			Font = Enum.Font.Code,
 			TextSize = 13,
 			TextXAlignment = Enum.TextXAlignment.Left,
 		}, sub)
@@ -1999,7 +2029,7 @@ local function espFor(plr)
 		BackgroundTransparency = 1,
 		Text = "",
 		TextColor3 = espParts.Distance.Color,
-		Font = Enum.Font.GothamMedium,
+		Font = Enum.Font.Code,
 		TextSize = 12,
 		TextStrokeTransparency = 0.5,
 		Visible = false,
@@ -2588,6 +2618,7 @@ end
 
 local fullbrightOn = false
 local fullbrightLoop
+local fbSaved -- original lighting, captured on enable, restored on disable
 
 local function applyFullbright()
 	pcall(function()
@@ -2603,6 +2634,16 @@ end
 local function setFullbright(on)
 	fullbrightOn = on
 	if on then
+		if not fbSaved then
+			fbSaved = {
+				Brightness = Lighting.Brightness,
+				ClockTime = Lighting.ClockTime,
+				FogEnd = Lighting.FogEnd,
+				GlobalShadows = Lighting.GlobalShadows,
+				Ambient = Lighting.Ambient,
+				OutdoorAmbient = Lighting.OutdoorAmbient,
+			}
+		end
 		applyFullbright()
 		if not fullbrightLoop then
 			fullbrightLoop = RunService.Heartbeat:Connect(function()
@@ -2613,6 +2654,67 @@ local function setFullbright(on)
 		if fullbrightLoop then
 			fullbrightLoop:Disconnect()
 			fullbrightLoop = nil
+		end
+		-- restore the original lighting so turning it off actually reverts
+		if fbSaved then
+			pcall(function()
+				Lighting.Brightness = fbSaved.Brightness
+				Lighting.ClockTime = fbSaved.ClockTime
+				Lighting.FogEnd = fbSaved.FogEnd
+				Lighting.GlobalShadows = fbSaved.GlobalShadows
+				Lighting.Ambient = fbSaved.Ambient
+				Lighting.OutdoorAmbient = fbSaved.OutdoorAmbient
+			end)
+			fbSaved = nil
+		end
+	end
+end
+
+-- ------------------------------ fov -----------------------------
+
+local fovValue = 70
+
+local function setFov(v)
+	fovValue = v
+	local cam = workspace.CurrentCamera
+	if cam then cam.FieldOfView = v end
+end
+
+-- --------------------------- sit / swim -------------------------
+
+local function sitDown()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then hum.Sit = true end
+end
+
+-- "swim in the air": keep forcing the Swimming state so you can swim-move
+-- (including upward) through the air with WASD / the joystick
+local swimOn = false
+local swimLoop
+
+local function setSwim(on)
+	swimOn = on
+	if on then
+		if not swimLoop then
+			swimLoop = RunService.Heartbeat:Connect(function()
+				if not swimOn then return end
+				local c = LocalPlayer.Character
+				local h = c and c:FindFirstChildOfClass("Humanoid")
+				if h then
+					pcall(function() h:ChangeState(Enum.HumanoidStateType.Swimming) end)
+				end
+			end)
+		end
+	else
+		if swimLoop then
+			swimLoop:Disconnect()
+			swimLoop = nil
+		end
+		local c = LocalPlayer.Character
+		local h = c and c:FindFirstChildOfClass("Humanoid")
+		if h then
+			pcall(function() h:ChangeState(Enum.HumanoidStateType.GettingUp) end)
 		end
 	end
 end
@@ -2850,15 +2952,81 @@ local menu = Menu.new("Infinite Yield")
 local flyT, flySpeedS, noclipT, walkSpeedS, jumpPowerS
 local flingT, walkflingT, uiScaleS, espGroup, espTeamT
 local gravityS, ragdollT, fullbrightT, lightT, lightRangeS, lightIntensityS, spamT, keepOpenT
+local fovS, swimT
 local aimbotT, fovOnT, fovRadiusS, wallCheckT, teamCheckT, smoothnessS
 local silentT, silentMethodD, silentTargetPartD, silentTeamT, silentWallT
 local silentFovT, silentFovS, silentShowT, silentHitS
 local espSubs = {}
 
+-- command registry — commands may take numeric args (fly 5, light 3000 1)
+local commands, cmdStatus
+do
+	commands = {}
+	local function reg(names, fn)
+		for _, n in ipairs(names) do commands[n] = fn end
+	end
+	reg({ "fly" }, function(a) flyT:Set(true) local n = tonumber(a[1]) if n then flySpeedS:Set(n) end end)
+	reg({ "unfly" }, function() flyT:Set(false) end)
+	reg({ "noclip" }, function() noclipT:Set(true) end)
+	reg({ "clip", "unnoclip" }, function() noclipT:Set(false) end)
+	reg({ "fling" }, function() flingT:Set(true) end)
+	reg({ "unfling" }, function() flingT:Set(false) end)
+	reg({ "walkfling" }, function() walkflingT:Set(true) end)
+	reg({ "unwalkfling" }, function() walkflingT:Set(false) end)
+	reg({ "ragdoll" }, function() ragdollT:Set(true) end)
+	reg({ "unragdoll" }, function() ragdollT:Set(false) end)
+	reg({ "anchor" }, function() setAnchored(true) end)
+	reg({ "unanchor" }, function() setAnchored(false) end)
+	reg({ "sit" }, function() sitDown() end)
+	reg({ "swim" }, function() swimT:Set(true) end)
+	reg({ "unswim" }, function() swimT:Set(false) end)
+	reg({ "fullbright", "fb" }, function() fullbrightT:Set(true) end)
+	reg({ "unfullbright", "unfb" }, function() fullbrightT:Set(false) end)
+	reg({ "light" }, function(a)
+		lightT:Set(true)
+		local r = tonumber(a[1]) if r then lightRangeS:Set(r) end
+		local i = tonumber(a[2]) if i then lightIntensityS:Set(i) end
+	end)
+	reg({ "unlight" }, function() lightT:Set(false) end)
+	reg({ "aimbot" }, function() aimbotT:Set(true) end)
+	reg({ "unaimbot" }, function() aimbotT:Set(false) end)
+	reg({ "esp" }, function() espGroup.Toggle:Set(true) end)
+	reg({ "unesp" }, function() espGroup.Toggle:Set(false) end)
+	reg({ "silentaim", "silent" }, function() silentT:Set(true) end)
+	reg({ "unsilent", "unsilentaim" }, function() silentT:Set(false) end)
+	reg({ "tpua", "bring" }, function() tpUnanchored() end)
+	reg({ "speed", "walkspeed", "ws" }, function(a) local n = tonumber(a[1]) if n then walkSpeedS:Set(n) end end)
+	reg({ "jump", "jumppower", "jp" }, function(a) local n = tonumber(a[1]) if n then jumpPowerS:Set(n) end end)
+	reg({ "gravity", "grav" }, function(a) local n = tonumber(a[1]) if n then gravityS:Set(n) end end)
+	reg({ "fov" }, function(a) local n = tonumber(a[1]) if n then fovS:Set(n) end end)
+end
+
+local function runCommand(text)
+	text = string.lower(text):gsub("^%s+", ""):gsub("%s+$", "")
+	if text == "" then return end
+	local parts = {}
+	for w in string.gmatch(text, "%S+") do
+		table.insert(parts, w)
+	end
+	local name = table.remove(parts, 1)
+	local fn = commands[name]
+	if not fn then
+		if cmdStatus then cmdStatus:Set('Unknown command: "' .. name .. '"') end
+		return
+	end
+	local ok, err = pcall(fn, parts)
+	if cmdStatus then
+		cmdStatus:Set(ok and ('Ran: ' .. text) or ('Error: ' .. tostring(err)))
+	end
+end
+
 -- ---------------------------- Player ----------------------------
 
 local playerTab = menu:AddTab("Player")
-playerTab:AddLabel("RightShift or the floating bubble toggles the menu.")
+
+playerTab:AddSection("Command Bar")
+playerTab:AddTextbox("Command", "e.g. fly 5, light 3000 1, fullbright", runCommand)
+cmdStatus = playerTab:AddLabel("Type a command + enter. un- prefix turns things off. Numbers set values (fly 5, jump 200, light 3000 1, fov 90).")
 
 -- fly / fling / walkfling / ragdoll all fight over the character, so only
 -- one can be active — turning one on switches the others off
@@ -2882,20 +3050,23 @@ flyT = playerTab:AddToggle("Fly", false, function(on)
 end)
 flySpeedS = playerTab:AddSlider("Fly Speed", 10, 300, 60, function(v)
 	flySpeed = v
-end)
+end, true)
 noclipT = playerTab:AddToggle("Noclip", false, function(on)
 	noclipUser = on
 	updateNoclip()
 end)
-walkSpeedS = playerTab:AddSlider("WalkSpeed", 16, 200, 16, setWalkSpeed)
-jumpPowerS = playerTab:AddSlider("JumpPower", 50, 350, 50, setJumpPower)
+walkSpeedS = playerTab:AddSlider("WalkSpeed", 16, 200, 16, setWalkSpeed, true)
+jumpPowerS = playerTab:AddSlider("JumpPower", 50, 350, 50, setJumpPower, true)
 
 playerTab:AddSection("Character")
 gravityS = playerTab:AddSlider("Gravity", 0, 300, math.clamp(math.floor(gravityValue + 0.5), 0, 300), setGravity)
+fovS = playerTab:AddSlider("Field of View", 1, 120, math.clamp(math.floor(fovValue + 0.5), 1, 120), setFov)
 ragdollT = playerTab:AddToggle("Ragdoll", false, function(on)
 	if on then soloMove(ragdollT) end
 	setRagdoll(on)
 end)
+swimT = playerTab:AddToggle("Swim (air)", false, setSwim)
+playerTab:AddButton("Sit", sitDown)
 playerTab:AddButton("Anchor", function()
 	setAnchored(true)
 end)
@@ -2947,8 +3118,8 @@ visualsTab:AddLabel("Tap the arrow to open ESP settings. Each part (Box / Shader
 visualsTab:AddSection("World")
 fullbrightT = visualsTab:AddToggle("Fullbright", false, setFullbright)
 lightT = visualsTab:AddToggle("Personal Light", false, setLight)
-lightRangeS = visualsTab:AddSlider("Light Range", 0, 60, 60, setLightRange)
-lightIntensityS = visualsTab:AddSlider("Light Intensity", 0, 100, 8, setLightBrightness)
+lightRangeS = visualsTab:AddSlider("Light Range", 0, 60, 60, setLightRange, true)
+lightIntensityS = visualsTab:AddSlider("Light Intensity", 0, 100, 8, setLightBrightness, true)
 visualsTab:AddLabel("Fullbright washes the whole map to full brightness. Personal Light attaches a light to you — Range caps at 60 (Roblox limit), but Intensity has no ceiling, so crank it for an absurd blinding glow. For map-wide reach use Fullbright.")
 
 -- ---------------------------- Aimbot ----------------------------
@@ -3016,61 +3187,6 @@ silentTab:AddLabel(hookOK
 
 local miscTab = menu:AddTab("Misc")
 
-miscTab:AddSection("Command Bar")
-local cmdStatus
-local commands = {}
-local function reg(names, fn)
-	for _, n in ipairs(names) do
-		commands[n] = fn
-	end
-end
-reg({ "fly" }, function() flyT:Set(true) end)
-reg({ "unfly" }, function() flyT:Set(false) end)
-reg({ "noclip" }, function() noclipT:Set(true) end)
-reg({ "clip", "unnoclip" }, function() noclipT:Set(false) end)
-reg({ "fling" }, function() flingT:Set(true) end)
-reg({ "unfling" }, function() flingT:Set(false) end)
-reg({ "walkfling" }, function() walkflingT:Set(true) end)
-reg({ "unwalkfling" }, function() walkflingT:Set(false) end)
-reg({ "ragdoll" }, function() ragdollT:Set(true) end)
-reg({ "unragdoll" }, function() ragdollT:Set(false) end)
-reg({ "anchor" }, function() setAnchored(true) end)
-reg({ "unanchor" }, function() setAnchored(false) end)
-reg({ "fullbright", "fb" }, function() fullbrightT:Set(true) end)
-reg({ "unfullbright", "unfb" }, function() fullbrightT:Set(false) end)
-reg({ "light" }, function() lightT:Set(true) end)
-reg({ "unlight" }, function() lightT:Set(false) end)
-reg({ "aimbot" }, function() aimbotT:Set(true) end)
-reg({ "unaimbot" }, function() aimbotT:Set(false) end)
-reg({ "esp" }, function() espGroup.Toggle:Set(true) end)
-reg({ "unesp" }, function() espGroup.Toggle:Set(false) end)
-reg({ "silentaim", "silent" }, function() silentT:Set(true) end)
-reg({ "unsilent", "unsilentaim" }, function() silentT:Set(false) end)
-reg({ "tpua", "bring" }, function() tpUnanchored() end)
-reg({ "speed", "walkspeed", "ws" }, function(a) local n = tonumber(a[1]); if n then walkSpeedS:Set(n) end end)
-reg({ "jump", "jumppower", "jp" }, function(a) local n = tonumber(a[1]); if n then jumpPowerS:Set(n) end end)
-reg({ "gravity", "grav" }, function(a) local n = tonumber(a[1]); if n then gravityS:Set(n) end end)
-
-local function runCommand(text)
-	text = string.lower(text):gsub("^%s+", ""):gsub("%s+$", "")
-	if text == "" then return end
-	local parts = {}
-	for w in string.gmatch(text, "%S+") do
-		table.insert(parts, w)
-	end
-	local name = table.remove(parts, 1)
-	local fn = commands[name]
-	if not fn then
-		cmdStatus:Set('Unknown command: "' .. name .. '"')
-		return
-	end
-	local ok, err = pcall(fn, parts)
-	cmdStatus:Set(ok and ('Ran: ' .. name) or ('Error: ' .. tostring(err)))
-end
-
-miscTab:AddTextbox("Command", "type a command, then enter", runCommand)
-cmdStatus = miscTab:AddLabel("fly · noclip · fling · walkfling · ragdoll · anchor · unanchor · fullbright · light · aimbot · esp · silent · tpua · speed <n> · jump <n> · gravity <n> (prefix un- to turn off)")
-
 miscTab:AddSection("Chat")
 miscTab:AddTextbox("Spam Message", "message to spam", function(text)
 	spamMessage = text
@@ -3079,10 +3195,10 @@ spamT = miscTab:AddToggle("Spam Chat", false, setSpam)
 miscTab:AddLabel("Repeats the message in chat about every 0.6s while on.")
 
 miscTab:AddSection("Scripts")
-miscTab:AddButton("Load Pastebin Script", function()
+miscTab:AddButton("FE Invisible", function()
 	runLoadstring("https://pastebin.com/raw/3Rnd9rHf")
 end)
-miscTab:AddLabel("Runs loadstring(game:HttpGet('https://pastebin.com/raw/3Rnd9rHf'))()")
+miscTab:AddLabel("Loads the FE Invisible script.")
 
 -- ---------------------------- Settings ----------------------------
 
@@ -3151,6 +3267,7 @@ local function collectConfig()
 		silentTeam = silentTeamT:Get(),
 		silentShow = silentShowT:Get(),
 		gravity = gravityS:Get(),
+		fov = fovS:Get(),
 		ragdoll = ragdollT:Get(),
 		fullbright = fullbrightT:Get(),
 		light = lightT:Get(),
@@ -3173,6 +3290,7 @@ local function applyConfig(cfg)
 	if type(cfg.silentMethod) == "string" then silentMethodD:Set(cfg.silentMethod) end
 	if type(cfg.silentTargetPart) == "string" then silentTargetPartD:Set(cfg.silentTargetPart) end
 	if type(cfg.gravity) == "number" then gravityS:Set(cfg.gravity) end
+	if type(cfg.fov) == "number" then fovS:Set(cfg.fov) end
 	if type(cfg.lightRange) == "number" then lightRangeS:Set(cfg.lightRange) end
 	if type(cfg.lightIntensity) == "number" then lightIntensityS:Set(cfg.lightIntensity) end
 	silentMethod = silentMethodD:Get()
@@ -3259,6 +3377,7 @@ settingsTab:AddButton("Destroy Menu", function()
 	aimbotT:Set(false)
 	silentT:Set(false)
 	ragdollT:Set(false)
+	swimT:Set(false)
 	fullbrightT:Set(false)
 	lightT:Set(false)
 	spamT:Set(false)
