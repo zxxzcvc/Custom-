@@ -2539,8 +2539,9 @@ local hookOK = typeof(hookmetamethod) == "function"
 
 -- namecall bypass: when on, swallow client-side Kick / Teleport-out calls
 -- so a LOCAL anticheat script can't boot you (server-side kicks can't be
--- stopped from the client — nothing can do that)
-local namecallBypassOn = false
+-- stopped from the client — nothing can do that). ON by default so you
+-- aren't kicked the instant you join.
+local namecallBypassOn = true
 
 local function chanceHits()
 	return math.random(1, 100) <= silentHitChance
@@ -2804,36 +2805,55 @@ local function sitDown()
 	if hum then hum.Sit = true end
 end
 
--- "swim in the air": move freely in 3D like flying — point the camera and
--- move (space / jump goes up). The earlier version just called ChangeState
--- once per frame, but the humanoid's state machine kept dropping straight
--- back into Freefall, so you never actually swam. Fix: DISABLE the Freefall
--- / FallingDown states so Swimming sticks, then force it each Stepped
--- (before physics). Re-applied every frame so it survives respawns.
+-- "swim in the air": float and move freely in 3D. Two bugs fixed here:
+--   * shaking + swim-sound spam — was calling ChangeState(Swimming) EVERY
+--     physics frame, re-entering the state each time. Now it only fires
+--     when the humanoid isn't already swimming, so the state is entered
+--     once and stays (Freefall/FallingDown are disabled so it can't drop
+--     out). No re-entry → no sound spam, no jitter.
+--   * being pulled to the ground — the Swimming state gives no buoyancy
+--     without real water, so gravity won. A BodyForce sized to
+--     mass*gravity now cancels gravity (neutral buoyancy) so you float;
+--     look + move to swim in any direction.
 local swimOn = false
-local swimLoop
+local swimLoop, swimBuoyancy
 
 local function setSwim(on)
 	swimOn = on
 	if on then
 		if not swimLoop then
-			swimLoop = RunService.Stepped:Connect(function()
+			swimLoop = RunService.Heartbeat:Connect(function()
 				if not swimOn then return end
 				local c = LocalPlayer.Character
 				local h = c and c:FindFirstChildOfClass("Humanoid")
-				if h then
-					pcall(function()
-						h:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
-						h:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+				local hrp = c and c:FindFirstChild("HumanoidRootPart")
+				if not (h and hrp) then return end
+				pcall(function()
+					h:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
+					h:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+					-- only (re)enter Swimming when we're not already in it
+					if h:GetState() ~= Enum.HumanoidStateType.Swimming then
 						h:ChangeState(Enum.HumanoidStateType.Swimming)
-					end)
+					end
+				end)
+				-- neutral buoyancy: an upward force equal to the character's
+				-- weight cancels gravity so you float instead of sinking
+				if not (swimBuoyancy and swimBuoyancy.Parent) then
+					swimBuoyancy = Instance.new("BodyForce")
+					swimBuoyancy.Name = "SmoothMenuSwim"
+					swimBuoyancy.Parent = hrp
 				end
+				swimBuoyancy.Force = Vector3.new(0, hrp.AssemblyMass * workspace.Gravity, 0)
 			end)
 		end
 	else
 		if swimLoop then
 			swimLoop:Disconnect()
 			swimLoop = nil
+		end
+		if swimBuoyancy then
+			swimBuoyancy:Destroy()
+			swimBuoyancy = nil
 		end
 		local c = LocalPlayer.Character
 		local h = c and c:FindFirstChildOfClass("Humanoid")
@@ -3802,7 +3822,7 @@ end)
 miscTab:AddLabel("Loads the FE Invisible script.")
 
 miscTab:AddSection("Anti-Detection")
-namecallBypassT = miscTab:AddToggle("Namecall Bypass", false, setNamecallBypass)
+namecallBypassT = miscTab:AddToggle("Namecall Bypass", true, setNamecallBypass)
 indexBypassT = miscTab:AddToggle("Index Bypass", true, function(on)
 	indexBypassOn = on
 	-- turning it off + on Mouse method installs the __index hook now
@@ -3922,7 +3942,7 @@ local function applyConfig(cfg)
 	reachT:Set(cfg.reach == true)
 	hideNameT:Set(cfg.hideNames == true)
 	wsJitterT:Set(cfg.wsJitter == true)
-	namecallBypassT:Set(cfg.namecallBypass == true)
+	namecallBypassT:Set(cfg.namecallBypass ~= false)
 	indexBypassT:Set(cfg.indexBypass ~= false)
 	if type(cfg.lightRange) == "number" then lightRangeS:Set(cfg.lightRange) end
 	if type(cfg.lightIntensity) == "number" then lightIntensityS:Set(cfg.lightIntensity) end
