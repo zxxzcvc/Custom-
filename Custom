@@ -11,7 +11,12 @@
       Visuals  — Player ESP (Box / Shader / Outline / Health / Tracer,
                  each toggleable + color-pickable via the arrow panel)
       Aimbot   — FOV circle, wall check, team check, smoothness slider
+      Silent Aim — method, hit chance, FOV circle, wall/team check,
+                 target marker (bends the game's hit detection, no camera move)
       Settings — UI scale, config save/load by name, destroy
+
+    Player tab includes: Fly, Noclip, WalkSpeed, JumpPower, Gravity,
+    Ragdoll, Fling, TP tool, tpua.
 
     Library API:
         local menu = Menu.new("Title")
@@ -35,16 +40,17 @@ local HttpService      = game:GetService("HttpService")
 local TOGGLE_KEY = Enum.KeyCode.RightShift
 
 local Theme = {
-	Bg        = Color3.fromRGB(30, 30, 36),
-	TopBar    = Color3.fromRGB(35, 35, 42),
-	Sidebar   = Color3.fromRGB(25, 25, 30),
-	Element   = Color3.fromRGB(40, 40, 48),
-	Hover     = Color3.fromRGB(52, 52, 62),
-	Off       = Color3.fromRGB(58, 58, 68),
-	Accent    = Color3.fromRGB(140, 150, 255),
-	AccentDim = Color3.fromRGB(95, 105, 205),
-	Text      = Color3.fromRGB(242, 242, 248),
-	SubText   = Color3.fromRGB(158, 158, 172),
+	Bg        = Color3.fromRGB(23, 23, 29),
+	BgLow     = Color3.fromRGB(17, 17, 22),
+	TopBar    = Color3.fromRGB(29, 29, 37),
+	Sidebar   = Color3.fromRGB(18, 18, 24),
+	Element   = Color3.fromRGB(33, 33, 42),
+	Hover     = Color3.fromRGB(45, 45, 57),
+	Off       = Color3.fromRGB(52, 52, 64),
+	Accent    = Color3.fromRGB(132, 140, 255),
+	AccentDim = Color3.fromRGB(86, 94, 200),
+	Text      = Color3.fromRGB(245, 245, 250),
+	SubText   = Color3.fromRGB(148, 150, 166),
 	Stroke    = Color3.fromRGB(255, 255, 255),
 }
 
@@ -172,7 +178,7 @@ function Menu.new(title)
 	self._conns = {}
 
 	self.Gui = make("ScreenGui", {
-		Name = "Serek Yeild ;3",
+		Name = "SmoothMenu",
 		ResetOnSpawn = false,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 		IgnoreGuiInset = true,
@@ -231,7 +237,12 @@ function Menu.new(title)
 		ZIndex = 2,
 	}, self.Root)
 	round(self.Main, 14)
-	edge(self.Main, 0.85)
+	edge(self.Main, 0.82)
+	-- subtle top-to-bottom depth (white->gray modulates the bg darker)
+	make("UIGradient", {
+		Rotation = 90,
+		Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(200, 200, 212)),
+	}, self.Main)
 
 	-- top bar
 	self.TopBar = make("Frame", {
@@ -263,9 +274,23 @@ function Menu.new(title)
 		}),
 	}, hairline)
 
+	-- accent bar before the title
+	local titleBar = make("Frame", {
+		Size = UDim2.fromOffset(4, 18),
+		Position = UDim2.fromOffset(16, 14),
+		BackgroundColor3 = Theme.Accent,
+		BorderSizePixel = 0,
+		ZIndex = 3,
+	}, self.TopBar)
+	round(titleBar, 2)
+	make("UIGradient", {
+		Rotation = 90,
+		Color = ColorSequence.new(Theme.Accent, Theme.AccentDim),
+	}, titleBar)
+
 	make("TextLabel", {
-		Size = UDim2.new(1, -100, 1, 0),
-		Position = UDim2.fromOffset(16, 0),
+		Size = UDim2.new(1, -108, 1, 0),
+		Position = UDim2.fromOffset(28, 0),
 		BackgroundTransparency = 1,
 		Text = title or "Menu",
 		TextColor3 = Theme.Text,
@@ -303,23 +328,38 @@ function Menu.new(title)
 		Position = UDim2.fromOffset(10, 52),
 		BackgroundColor3 = Theme.Sidebar,
 		BorderSizePixel = 0,
+		ClipsDescendants = true,
 	}, self.Main)
 	round(self.Sidebar, 10)
 
+	-- tabs live in a scroll frame so any number of them fits on a phone
+	self.TabScroll = make("ScrollingFrame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 2,
+		ScrollBarImageColor3 = Theme.Off,
+		ScrollBarImageTransparency = 0.4,
+		CanvasSize = UDim2.new(),
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+	}, self.Sidebar)
+
 	-- pill that slides to the selected tab
 	self.Selector = make("Frame", {
-		Size = UDim2.new(1, -12, 0, 38),
+		Size = UDim2.new(1, -12, 0, 34),
 		Position = UDim2.fromOffset(6, 6),
 		BackgroundColor3 = Theme.Accent,
-		BackgroundTransparency = 0.85,
+		BackgroundTransparency = 0.8,
 		BorderSizePixel = 0,
-	}, self.Sidebar)
+	}, self.TabScroll)
 	round(self.Selector, 8)
+	edge(self.Selector, 0.55, Theme.Accent)
 	local selBar = make("Frame", {
 		Size = UDim2.new(0, 3, 1, -12),
 		Position = UDim2.new(0, 0, 0, 6),
 		BackgroundColor3 = Theme.Accent,
 		BorderSizePixel = 0,
+		ZIndex = 2,
 	}, self.Selector)
 	round(selBar, 2)
 
@@ -485,8 +525,8 @@ function Menu:AddTab(name)
 	tab.Index = index
 
 	tab.Button = make("TextButton", {
-		Size = UDim2.new(1, -12, 0, 38),
-		Position = UDim2.fromOffset(6, 6 + (index - 1) * 42),
+		Size = UDim2.new(1, -12, 0, 34),
+		Position = UDim2.fromOffset(6, 6 + (index - 1) * 38),
 		BackgroundTransparency = 1,
 		Text = name,
 		TextColor3 = Theme.SubText,
@@ -494,8 +534,11 @@ function Menu:AddTab(name)
 		TextSize = 14,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		AutoButtonColor = false,
-	}, self.Sidebar)
+	}, self.TabScroll)
 	make("UIPadding", { PaddingLeft = UDim.new(0, 14) }, tab.Button)
+
+	-- grow the scroll canvas so every tab is reachable on small screens
+	self.TabScroll.CanvasSize = UDim2.new(0, 0, 0, 12 + index * 38)
 
 	tab.Page = make("Frame", {
 		Size = UDim2.new(1, 0, 1, 0),
@@ -548,7 +591,7 @@ function Menu:SelectTab(tab)
 	local old = self.Current
 	self.Current = tab
 
-	tween(self.Selector, 0.35, { Position = UDim2.fromOffset(6, 6 + (tab.Index - 1) * 42) },
+	tween(self.Selector, 0.35, { Position = UDim2.fromOffset(6, 6 + (tab.Index - 1) * 38) },
 		Enum.EasingStyle.Back)
 	tween(tab.Button, 0.2, { TextColor3 = Theme.Text })
 
@@ -808,11 +851,19 @@ function Tab:_row(height)
 end
 
 function Tab:AddSection(text)
-	local row = self:_row(24)
+	local row = self:_row(26)
 	row.BackgroundTransparency = 1
+	-- accent bar makes section headers read as dividers
+	local bar = make("Frame", {
+		Size = UDim2.fromOffset(3, 12),
+		Position = UDim2.fromOffset(4, 8),
+		BackgroundColor3 = Theme.Accent,
+		BorderSizePixel = 0,
+	}, row)
+	round(bar, 2)
 	make("TextLabel", {
-		Size = UDim2.new(1, -8, 1, 0),
-		Position = UDim2.fromOffset(4, 6),
+		Size = UDim2.new(1, -18, 1, 0),
+		Position = UDim2.fromOffset(13, 6),
 		BackgroundTransparency = 1,
 		Text = string.upper(text),
 		TextColor3 = Theme.SubText,
@@ -895,6 +946,13 @@ local function buildPill(parent, xOffset, w, hgt, knobSize, state, headerH)
 		BorderSizePixel = 0,
 	}, parent)
 	round(track)
+	-- accent glow that fades in when the toggle is on
+	local glow = make("UIStroke", {
+		Color = Theme.Accent,
+		Thickness = 1.5,
+		Transparency = state and 0.35 or 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, track)
 	local pad = math.floor((hgt - knobSize) / 2)
 	local onX = w - knobSize - pad
 	local knob = make("Frame", {
@@ -907,6 +965,7 @@ local function buildPill(parent, xOffset, w, hgt, knobSize, state, headerH)
 	round(knob)
 	local function render(on)
 		tween(track, 0.25, { BackgroundColor3 = on and Theme.Accent or Theme.Off })
+		tween(glow, 0.25, { Transparency = on and 0.35 or 1 })
 		tween(knob, 0.3, { Position = UDim2.new(0, on and onX or pad, 0.5, 0) },
 			Enum.EasingStyle.Back)
 	end
@@ -1597,27 +1656,25 @@ local function updateNoclip()
 end
 
 -- ------------------------------ fling ------------------------------
--- Spin fling that keeps YOU planted. Two fixes over the naive version:
---   1. NO noclip — collision keeps you standing on the floor instead
---      of sinking through it (that was the "fly out of the map" bug).
---   2. Large FINITE density, not math.huge — infinite inertia makes the
---      BodyAngularVelocity unable to spin the assembly at all. A heavy-
---      but-finite body barely reacts when it flings a normal-mass player.
--- A Heartbeat loop pins horizontal velocity to your movement and clamps
--- vertical velocity so a stray contact can't launch you.
+-- Reworked to the direct-velocity spin, which is far more reliable than
+-- a BodyAngularVelocity: every Heartbeat we WRITE the root's angular
+-- velocity to a huge Y spin, so it can't be fought by the humanoid, and
+-- the huge tangential speed at the surface flings anything you touch.
+-- You stay put because:
+--   * very high density → the equal-and-opposite reaction barely moves you
+--   * AutoRotate off → the humanoid stops fighting the spin
+--   * horizontal velocity pinned to YOUR input, vertical clamped so a
+--     contact can't launch you and NO noclip so you don't sink through
+-- Walk into people to fling them.
 
 local flingEnabled = false
-local flingSpin, flingLoop
-local flingDensity = 80
+local flingLoop
+local flingDensity = 1000
 
 local function stopFling()
 	if flingLoop then
 		flingLoop:Disconnect()
 		flingLoop = nil
-	end
-	if flingSpin then
-		flingSpin:Destroy()
-		flingSpin = nil
 	end
 	local char = LocalPlayer.Character
 	if char then
@@ -1625,6 +1682,10 @@ local function stopFling()
 			if part:IsA("BasePart") then
 				part.CustomPhysicalProperties = nil
 			end
+		end
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			hum.AutoRotate = true
 		end
 		local hrp = char:FindFirstChild("HumanoidRootPart")
 		if hrp then
@@ -1639,33 +1700,26 @@ local function startFling()
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (hrp and hum) then return end
-	if flingSpin then
-		flingSpin:Destroy()
-		flingSpin = nil
-	end
 	if flingLoop then
 		flingLoop:Disconnect()
 		flingLoop = nil
 	end
 
+	-- heavy + our contact properties dominant, so the reaction stays off you
 	for _, part in ipairs(char:GetDescendants()) do
 		if part:IsA("BasePart") then
-			part.CustomPhysicalProperties = PhysicalProperties.new(flingDensity, 0.3, 0, 1, 1)
+			part.CustomPhysicalProperties = PhysicalProperties.new(flingDensity, 0.3, 0, 100, 100)
 		end
 	end
-
-	flingSpin = Instance.new("BodyAngularVelocity")
-	flingSpin.AngularVelocity = Vector3.new(0, 25000, 0)
-	flingSpin.MaxTorque = Vector3.new(0, 1e9, 0)
-	flingSpin.P = 2e4
-	flingSpin.Parent = hrp
+	hum.AutoRotate = false
 
 	flingLoop = RunService.Heartbeat:Connect(function()
 		if not hrp.Parent then return end
-		local v = hrp.AssemblyLinearVelocity
+		-- write the spin directly every frame — this is what flings people
+		hrp.AssemblyAngularVelocity = Vector3.new(0, 120000, 0)
 		local move = hum.MoveDirection * math.max(hum.WalkSpeed, 16)
-		-- keep your own horizontal motion under control, never launch up
-		hrp.AssemblyLinearVelocity = Vector3.new(move.X, math.clamp(v.Y, -80, 5), move.Z)
+		local vy = hrp.AssemblyLinearVelocity.Y
+		hrp.AssemblyLinearVelocity = Vector3.new(move.X, math.clamp(vy, -150, 5), move.Z)
 	end)
 end
 
@@ -1707,28 +1761,41 @@ local function playerOptions()
 	return opts
 end
 
--- tpua (IY's tpunanchored): send every unanchored workspace part to
--- the selected target
-local function tpUnanchored()
-	local targetChar
-	if tpuaTargetName ~= "Me" then
-		local plr = Players:FindFirstChild(tpuaTargetName)
-		targetChar = plr and plr.Character
-	end
-	if not targetChar then
-		targetChar = LocalPlayer.Character
-	end
-	local targetHrp = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
-	if not targetHrp then return end
+-- tpua (IY's tpunanchored): send every unanchored workspace part to the
+-- selected target. FE-aware: the client may only move parts it has
+-- network ownership of, and one CFrame write on a part you don't own is
+-- reverted by the server next physics frame. So instead of a single set,
+-- sustain the write (CFrame + zeroed velocity) across several frames —
+-- as parts arrive near the target, the server hands ownership over and
+-- the move sticks. Setting velocity also nudges ownership your way.
+local tpuaLoop
 
+local function tpUnanchored()
+	local function resolveTargetHrp()
+		local targetChar
+		if tpuaTargetName ~= "Me" then
+			local plr = Players:FindFirstChild(tpuaTargetName)
+			targetChar = plr and plr.Character
+		end
+		if not targetChar then
+			targetChar = LocalPlayer.Character
+		end
+		return targetChar and targetChar:FindFirstChild("HumanoidRootPart")
+	end
+
+	if tpuaLoop then
+		tpuaLoop:Disconnect()
+		tpuaLoop = nil
+	end
+
+	-- snapshot the parts to move once, excluding every player's body
 	local characters = {}
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr.Character then
 			table.insert(characters, plr.Character)
 		end
 	end
-
-	local target = targetHrp.CFrame
+	local parts = {}
 	for _, part in ipairs(workspace:GetDescendants()) do
 		if part:IsA("BasePart") and not part.Anchored then
 			local inCharacter = false
@@ -1739,11 +1806,33 @@ local function tpUnanchored()
 				end
 			end
 			if not inCharacter then
-				part.CFrame = target
-				part.AssemblyLinearVelocity = Vector3.zero
+				table.insert(parts, part)
 			end
 		end
 	end
+
+	local frames = 0
+	tpuaLoop = RunService.Heartbeat:Connect(function()
+		local hrp = resolveTargetHrp()
+		if not hrp then
+			tpuaLoop:Disconnect()
+			tpuaLoop = nil
+			return
+		end
+		local cf = hrp.CFrame
+		for _, part in ipairs(parts) do
+			if part.Parent and not part.Anchored then
+				part.CFrame = cf
+				part.AssemblyLinearVelocity = Vector3.zero
+				part.AssemblyAngularVelocity = Vector3.zero
+			end
+		end
+		frames = frames + 1
+		if frames >= 18 then
+			tpuaLoop:Disconnect()
+			tpuaLoop = nil
+		end
+	end)
 end
 
 -- --------------------------- drawing ----------------------------
@@ -1780,6 +1869,7 @@ local espParts = {
 local ESP_ORDER = { "Box", "Shader", "Outline", "Health", "Tracer" }
 
 local espEnabled = false
+local espTeamCheck = false
 local espGui, espLoop
 local espObjects = {}
 
@@ -1797,20 +1887,13 @@ end
 local function destroyEspFor(plr)
 	local o = espObjects[plr]
 	if o then
-		if o.TracerLine then
-			pcall(function() o.TracerLine:Remove() end)
-		end
 		o.Holder:Destroy()
 		espObjects[plr] = nil
 	end
 end
 
 local function hideTracer(o)
-	if o.TracerLine then
-		o.TracerLine.Visible = false
-	elseif o.TracerFrame then
-		o.TracerFrame.Visible = false
-	end
+	o.TracerFrame.Visible = false
 end
 
 local function espFor(plr)
@@ -1851,24 +1934,17 @@ local function espFor(plr)
 		ZIndex = 3,
 	}, healthBack)
 
-	-- 0.5px tracer via the Drawing library; thin GUI-frame fallback
-	local tracerLine = newDrawing("Line", {
-		Thickness = 0.5,
-		Transparency = 1,
-		Color = espParts.Tracer.Color,
+	-- tracer as a thin GUI frame in the ESP gui — shares the box's exact
+	-- coordinate space and renders reliably (Drawing lines have a ~1px
+	-- floor, so the old 0.5px Drawing tracer drew nothing)
+	local tracerFrame = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(0, 1),
+		BackgroundColor3 = espParts.Tracer.Color,
+		BorderSizePixel = 0,
 		Visible = false,
-	})
-	local tracerFrame
-	if not tracerLine then
-		tracerFrame = make("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Size = UDim2.fromOffset(0, 1),
-			BackgroundColor3 = espParts.Tracer.Color,
-			BorderSizePixel = 0,
-			Visible = false,
-			ZIndex = 1,
-		}, holder)
-	end
+		ZIndex = 1,
+	}, holder)
 
 	local highlight = make("Highlight", {
 		FillTransparency = 0.5,
@@ -1882,7 +1958,7 @@ local function espFor(plr)
 		BoxOut = boxOut, BoxOutStroke = boxOutStroke,
 		Box = box, BoxStroke = boxStroke,
 		HealthBack = healthBack, HealthFill = healthFill,
-		TracerLine = tracerLine, TracerFrame = tracerFrame,
+		TracerFrame = tracerFrame,
 		Highlight = highlight,
 	}
 	espObjects[plr] = o
@@ -1916,12 +1992,16 @@ local function espStep()
 			local char = plr.Character
 			local hrp = char and char:FindFirstChild("HumanoidRootPart")
 			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			local alive = hrp and hum and hum.Health > 0
+			local teammate = espTeamCheck and LocalPlayer.Team ~= nil
+				and plr.Team == LocalPlayer.Team
+			local alive = hrp and hum and hum.Health > 0 and not teammate
 			local drawn = false
 
 			if alive then
-				local pos, onScreen = cam:WorldToViewportPoint(hrp.Position)
-				if onScreen and pos.Z > 0 then
+				local pos = cam:WorldToViewportPoint(hrp.Position)
+				-- in front of the camera is enough; players near/past the
+				-- screen edge still get drawn (onScreen would drop them)
+				if pos.Z > 0 then
 					drawn = true
 					local top = cam:WorldToViewportPoint(hrp.Position + Vector3.new(0, 3, 0))
 					local bot = cam:WorldToViewportPoint(hrp.Position - Vector3.new(0, 3.5, 0))
@@ -1956,20 +2036,13 @@ local function espStep()
 					if espParts.Tracer.Enabled then
 						local fromP = Vector2.new(vp.X / 2, vp.Y)
 						local toP = Vector2.new(pos.X, y1 + h)
-						if o.TracerLine then
-							o.TracerLine.Visible = true
-							o.TracerLine.From = fromP
-							o.TracerLine.To = toP
-							o.TracerLine.Color = espParts.Tracer.Color
-						elseif o.TracerFrame then
-							local diff = toP - fromP
-							o.TracerFrame.Visible = true
-							o.TracerFrame.Position =
-								UDim2.fromOffset((fromP.X + toP.X) / 2, (fromP.Y + toP.Y) / 2)
-							o.TracerFrame.Size = UDim2.fromOffset(diff.Magnitude, 1)
-							o.TracerFrame.Rotation = math.deg(math.atan2(diff.Y, diff.X))
-							o.TracerFrame.BackgroundColor3 = espParts.Tracer.Color
-						end
+						local diff = toP - fromP
+						o.TracerFrame.Visible = true
+						o.TracerFrame.Position =
+							UDim2.fromOffset((fromP.X + toP.X) / 2, (fromP.Y + toP.Y) / 2)
+						o.TracerFrame.Size = UDim2.fromOffset(diff.Magnitude, 1)
+						o.TracerFrame.Rotation = math.deg(math.atan2(diff.Y, diff.X))
+						o.TracerFrame.BackgroundColor3 = espParts.Tracer.Color
 					else
 						hideTracer(o)
 					end
@@ -2037,14 +2110,17 @@ local function ensureCircle()
 	})
 end
 
-local function aimVisible(char, head, cam)
-	local origin = cam.CFrame.Position
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = { LocalPlayer.Character, cam }
-	local res = workspace:Raycast(origin, head.Position - origin, params)
-	if not res then return true end
-	return res.Instance:IsDescendantOf(char)
+-- visibility via GetPartsObscuringTarget (a camera method, NOT a raycast)
+-- so it never gets swallowed by the silent-aim Raycast hook below
+local function aimVisible(char, part, cam)
+	cam = cam or workspace.CurrentCamera
+	if not (cam and char and part) then return false end
+	local myChar = LocalPlayer.Character
+	local ok, obscuring = pcall(function()
+		return cam:GetPartsObscuringTarget({ part.Position }, { myChar, char })
+	end)
+	if not ok then return true end
+	return #obscuring == 0
 end
 
 local function getAimTarget(cam, center)
@@ -2118,6 +2194,293 @@ local function setAimbot(on)
 	end
 end
 
+-- --------------------------- silent aim ---------------------------
+-- Universal silent aim (approach from the proven "Universal Silent Aim"
+-- by Averiias/Stefanuk12/xaxa). It does NOT move your camera and does NOT
+-- rewrite remotes — it hooks the hit-DETECTION call the game runs locally
+-- (its raycast, or Mouse.Hit/Target) and bends it onto the target. The
+-- Method must match how the game detects shots. Target = closest player
+-- to your actual mouse/touch point. Works on PC and mobile (mobile's
+-- GetMouseLocation / GetMouse both track the touch point).
+
+local SILENT_RAYCAST = "Raycast"
+local SILENT_FPOR    = "FindPartOnRay"
+local SILENT_FPORW   = "FindPartOnRayWithWhitelist"
+local SILENT_FPORI   = "FindPartOnRayWithIgnoreList"
+local SILENT_MOUSE   = "Mouse.Hit/Target"
+local SILENT_METHODS = { SILENT_RAYCAST, SILENT_FPOR, SILENT_FPORW, SILENT_FPORI, SILENT_MOUSE }
+local TARGET_PARTS   = { "HumanoidRootPart", "Head", "Random" }
+local RANDOM_PARTS   = { "Head", "HumanoidRootPart" }
+
+local silentEnabled = false
+local silentMethod = SILENT_RAYCAST
+local silentTargetPart = "HumanoidRootPart"
+local silentTeamCheck = true
+local silentWallCheck = false
+local silentFovOn = true
+local silentFovRadius = 130
+local silentShowTarget = true
+local silentHitChance = 100
+local silentColor = Color3.fromRGB(140, 150, 255)
+
+local silentLoop, silentFovCircle, silentMarker
+
+local function ensureSilentDrawings()
+	if not silentFovCircle then
+		silentFovCircle = newDrawing("Circle", {
+			Thickness = 0.5, NumSides = 90, Radius = silentFovRadius,
+			Filled = false, Transparency = 1, Color = silentColor, Visible = false,
+		})
+	end
+	if not silentMarker then
+		silentMarker = newDrawing("Square", {
+			Thickness = 1, Size = Vector2.new(8, 8),
+			Filled = true, Transparency = 1, Color = silentColor, Visible = false,
+		})
+	end
+end
+
+-- cache raw method functions. getSilentTarget runs INSIDE the __namecall
+-- hook when a shot fires, so calling these as methods would re-enter the
+-- hook on every lookup — calling the raw functions skips that entirely.
+local silentCam0    = workspace.CurrentCamera
+local rawW2V        = silentCam0 and silentCam0.WorldToViewportPoint
+local rawObscure    = silentCam0 and silentCam0.GetPartsObscuringTarget
+local rawGetPlayers = Players.GetPlayers
+local rawFFC        = game.FindFirstChild
+local rawFFCoC      = game.FindFirstChildOfClass
+
+-- WorldToViewportPoint matches the Drawing/screen pixel space (no GUI
+-- inset), so distances measured from ViewportSize/2 line up with the
+-- FOV circle drawn at the crosshair. Returns (Vector2, inFront).
+local function worldToViewport(cam, pos)
+	local v
+	if rawW2V then
+		v = rawW2V(cam, pos)
+	else
+		v = cam:WorldToViewportPoint(pos)
+	end
+	return Vector2.new(v.X, v.Y), v.Z > 0
+end
+
+local function silentVisible(char, part, cam)
+	if not rawObscure then return true end
+	local obscuring = rawObscure(cam, { part.Position }, { LocalPlayer.Character, char })
+	return #obscuring == 0
+end
+
+local function getSilentTarget()
+	local cam = workspace.CurrentCamera
+	if not cam then return nil end
+	-- reference is the crosshair (screen centre), matching the FOV circle
+	local center = cam.ViewportSize / 2
+	local cap = silentFovOn and silentFovRadius or 1e9
+	local closest, closestDist
+	for _, plr in ipairs(rawGetPlayers(Players)) do
+		if plr ~= LocalPlayer then
+			local teammate = silentTeamCheck and LocalPlayer.Team ~= nil
+				and plr.Team == LocalPlayer.Team
+			if not teammate then
+				local char = plr.Character
+				local hrp = char and rawFFC(char, "HumanoidRootPart")
+				local hum = char and rawFFCoC(char, "Humanoid")
+				if hrp and hum and hum.Health > 0 then
+					if (not silentWallCheck) or silentVisible(char, hrp, cam) then
+						local screenPos, inFront = worldToViewport(cam, hrp.Position)
+						if inFront then
+							local dist = (center - screenPos).Magnitude
+							if dist <= cap and (not closestDist or dist < closestDist) then
+								local partName = silentTargetPart
+								if partName == "Random" then
+									partName = RANDOM_PARTS[math.random(1, #RANDOM_PARTS)]
+								end
+								closest = rawFFC(char, partName) or hrp
+								closestDist = dist
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return closest
+end
+
+local function silentStep()
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+
+	if silentFovCircle then
+		silentFovCircle.Radius = silentFovRadius
+		silentFovCircle.Position = cam.ViewportSize / 2
+		silentFovCircle.Color = silentColor
+		silentFovCircle.Visible = silentFovOn
+	end
+	if silentMarker then
+		local show = false
+		if silentShowTarget then
+			local target = getSilentTarget()
+			if target then
+				-- use the whole model's PrimaryPart so a "Random" target
+				-- part doesn't make the mark flicker between Head and torso
+				local root = (target.Parent and target.Parent.PrimaryPart) or target
+				local pos, inFront = worldToViewport(cam, root.Position)
+				if inFront then
+					silentMarker.Position = pos - silentMarker.Size / 2
+					silentMarker.Color = silentColor
+					show = true
+				end
+			end
+		end
+		silentMarker.Visible = show
+	end
+end
+
+local function setSilent(on)
+	silentEnabled = on
+	if on then
+		ensureSilentDrawings()
+		if not silentLoop then
+			silentLoop = RunService.RenderStepped:Connect(silentStep)
+		end
+	else
+		if silentLoop then
+			silentLoop:Disconnect()
+			silentLoop = nil
+		end
+		if silentFovCircle then silentFovCircle.Visible = false end
+		if silentMarker then silentMarker.Visible = false end
+	end
+end
+
+-- hooks: executor globals, guarded so the script still loads without them
+local checkCallerFn = (typeof(checkcaller) == "function") and checkcaller
+	or function() return false end
+local newcclosureFn = (typeof(newcclosure) == "function") and newcclosure
+	or function(f) return f end
+local hookOK = typeof(hookmetamethod) == "function"
+	and typeof(getnamecallmethod) == "function"
+
+local function chanceHits()
+	return math.random(1, 100) <= silentHitChance
+end
+local function aimDirection(origin, pos)
+	return (pos - origin).Unit * 1000
+end
+
+if hookOK then
+	-- __namecall: redirect the game's own shot raycast/ray onto the target.
+	-- Uses direct tail-calls (NOT wrapped in pcall) so ALL return values
+	-- pass through — Raycast returns one RaycastResult but FindPartOnRay*
+	-- return (part, position, normal, material). The old pcall kept only
+	-- the first, so guns that read the hit position got nil and wouldn't
+	-- fire. getSilentTarget is the only thing that could throw, so only it
+	-- is guarded.
+	local oldNamecall
+	oldNamecall = hookmetamethod(game, "__namecall", newcclosureFn(function(...)
+		local self = ...
+		if silentEnabled and self == workspace and not checkCallerFn() then
+			local method = getnamecallmethod()
+			if method == silentMethod and chanceHits() then
+				local gotTarget, target = pcall(getSilentTarget)
+				if gotTarget and target then
+					local args = { ... }
+					if method == "Raycast" then
+						if typeof(args[2]) == "Vector3" and typeof(args[3]) == "Vector3" then
+							args[3] = aimDirection(args[2], target.Position)
+							return oldNamecall(table.unpack(args))
+						end
+					elseif typeof(args[2]) == "Ray" then
+						-- FindPartOnRay / *WithWhitelist / *WithIgnoreList
+						args[2] = Ray.new(args[2].Origin,
+							aimDirection(args[2].Origin, target.Position))
+						return oldNamecall(table.unpack(args))
+					end
+				end
+			end
+		end
+		return oldNamecall(...)
+	end))
+
+	-- __index: spoof Mouse.Hit / Mouse.Target for games that read the mouse
+	local Mouse = LocalPlayer:GetMouse()
+	local oldIndex
+	oldIndex = hookmetamethod(game, "__index", newcclosureFn(function(self, key)
+		if silentEnabled and self == Mouse and silentMethod == SILENT_MOUSE
+			and not checkCallerFn() then
+			local ok, res = pcall(function()
+				if not chanceHits() then return nil end
+				local target = getSilentTarget()
+				if not target then return nil end
+				if key == "Target" or key == "target" then
+					return target
+				elseif key == "Hit" or key == "hit" then
+					return target.CFrame
+				elseif key == "UnitRay" then
+					local o = self.Origin
+					return Ray.new(o, (target.Position - o).Unit)
+				end
+				return nil
+			end)
+			if ok and res ~= nil then
+				return res
+			end
+		end
+		return oldIndex(self, key)
+	end))
+end
+
+-- --------------------------- gravity ----------------------------
+-- workspace.Gravity is client-side and your character is client-owned,
+-- so lowering it makes you float / fall slowly. Re-applied on respawn in
+-- case the game resets it.
+
+local gravityValue = workspace.Gravity
+
+local function setGravity(v)
+	gravityValue = v
+	workspace.Gravity = v
+end
+
+-- --------------------------- ragdoll ----------------------------
+-- Universal limp-ragdoll: PlatformStand removes the humanoid's standing
+-- force so the rig flops under physics, and a loop re-asserts it since
+-- the humanoid keeps trying to get up. Mutually exclusive with Fly/Fling.
+
+local ragdollOn = false
+local ragdollLoop
+
+local function setRagdoll(on)
+	ragdollOn = on
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if on then
+		if hum then
+			hum.PlatformStand = true
+			pcall(function() hum:ChangeState(Enum.HumanoidStateType.Physics) end)
+		end
+		if not ragdollLoop then
+			ragdollLoop = RunService.Heartbeat:Connect(function()
+				if not ragdollOn then return end
+				local c = LocalPlayer.Character
+				local h = c and c:FindFirstChildOfClass("Humanoid")
+				if h then
+					h.PlatformStand = true
+				end
+			end)
+		end
+	else
+		if ragdollLoop then
+			ragdollLoop:Disconnect()
+			ragdollLoop = nil
+		end
+		if hum then
+			hum.PlatformStand = false
+			pcall(function() hum:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+		end
+	end
+end
+
 -- keep toggled features alive and drop stale noclip refs across respawns
 LocalPlayer.CharacterAdded:Connect(function(char)
 	table.clear(noclipSaved)
@@ -2132,7 +2495,11 @@ LocalPlayer.CharacterAdded:Connect(function(char)
 			hum.JumpPower = jumpPowerValue
 		end
 	end
-	if flyEnabled or flingEnabled then
+	-- re-assert gravity in case the game resets it on respawn
+	if math.abs(workspace.Gravity - gravityValue) > 0.1 then
+		workspace.Gravity = gravityValue
+	end
+	if flyEnabled or flingEnabled or ragdollOn then
 		char:WaitForChild("HumanoidRootPart", 10)
 		task.wait(0.15)
 		if flyEnabled then
@@ -2140,6 +2507,9 @@ LocalPlayer.CharacterAdded:Connect(function(char)
 		end
 		if flingEnabled then
 			startFling()
+		end
+		if ragdollOn then
+			setRagdoll(true)
 		end
 	end
 end)
@@ -2237,12 +2607,15 @@ end
 
 -- ========================== menu setup ==========================
 
-local menu = Menu.new("Smooth Menu")
+local menu = Menu.new("Infinite Yield")
 
 -- forward-declared control handles (wired below, used by config apply)
 local flyT, flySpeedS, noclipT, walkSpeedS, jumpPowerS
-local flingT, uiScaleS, espGroup
+local flingT, uiScaleS, espGroup, espTeamT
+local gravityS, ragdollT
 local aimbotT, fovOnT, fovRadiusS, wallCheckT, teamCheckT, smoothnessS
+local silentT, silentMethodD, silentTargetPartD, silentTeamT, silentWallT
+local silentFovT, silentFovS, silentShowT, silentHitS
 local espSubs = {}
 
 -- ---------------------------- Player ----------------------------
@@ -2254,9 +2627,8 @@ playerTab:AddSection("Movement")
 flyT = playerTab:AddToggle("Fly", false, function(on)
 	flyEnabled = on
 	if on then
-		if flingT and flingT:Get() then
-			flingT:Set(false)
-		end
+		if flingT and flingT:Get() then flingT:Set(false) end
+		if ragdollT and ragdollT:Get() then ragdollT:Set(false) end
 		startFly()
 	else
 		stopFly()
@@ -2272,19 +2644,28 @@ end)
 walkSpeedS = playerTab:AddSlider("WalkSpeed", 16, 200, 16, setWalkSpeed)
 jumpPowerS = playerTab:AddSlider("JumpPower", 50, 350, 50, setJumpPower)
 
+playerTab:AddSection("Character")
+gravityS = playerTab:AddSlider("Gravity", 0, 300, math.clamp(math.floor(gravityValue + 0.5), 0, 300), setGravity)
+ragdollT = playerTab:AddToggle("Ragdoll", false, function(on)
+	if on then
+		if flyT:Get() then flyT:Set(false) end
+		if flingT and flingT:Get() then flingT:Set(false) end
+	end
+	setRagdoll(on)
+end)
+
 playerTab:AddSection("Fling")
 flingT = playerTab:AddToggle("Fling", false, function(on)
 	flingEnabled = on
 	if on then
-		if flyT:Get() then
-			flyT:Set(false)
-		end
+		if flyT:Get() then flyT:Set(false) end
+		if ragdollT and ragdollT:Get() then ragdollT:Set(false) end
 		startFling()
 	else
 		stopFling()
 	end
 end)
-playerTab:AddLabel("Spin fling — walk into things to launch them. You stay planted; the spin can't yeet you anymore.")
+playerTab:AddLabel("Spin fling — walk into people to launch them. High mass keeps you planted; no noclip so you won't sink through the map.")
 
 playerTab:AddSection("Teleport")
 playerTab:AddButton("Give TP Tool", giveTpTool)
@@ -2302,7 +2683,10 @@ espGroup = visualsTab:AddToggleConfig("Player ESP", false, setEsp)
 for _, key in ipairs(ESP_ORDER) do
 	espSubs[key] = espGroup.Add(key, espParts[key])
 end
-visualsTab:AddLabel("Tap the arrow to open ESP settings. Each part has its own toggle and color — tap a swatch to open the color picker.")
+espTeamT = visualsTab:AddToggle("Team Check", false, function(on)
+	espTeamCheck = on
+end)
+visualsTab:AddLabel("Tap the arrow to open ESP settings. Each part has its own toggle and color — tap a swatch to open the color picker. Team Check hides players on your team.")
 
 -- ---------------------------- Aimbot ----------------------------
 
@@ -2329,6 +2713,43 @@ end)
 aimbotTab:AddLabel(drawingOK
 	and "FOV Circle on: aims the closest target inside the circle. Off: locks the closest player to your crosshair."
 	or "No Drawing API on this executor — the FOV circle won't show, but aiming still works (closest to crosshair).")
+
+-- --------------------------- Silent Aim ---------------------------
+
+local silentTab = menu:AddTab("Silent Aim")
+silentTab:AddSection("Silent Aim")
+silentT = silentTab:AddToggle("Silent Aim", false, setSilent)
+silentMethodD = silentTab:AddDropdown("Method", SILENT_METHODS, silentMethod, function(m)
+	silentMethod = m
+end)
+silentTargetPartD = silentTab:AddDropdown("Target Part", TARGET_PARTS, silentTargetPart, function(p)
+	silentTargetPart = p
+end)
+silentHitS = silentTab:AddSlider("Hit Chance %", 0, 100, 100, function(v)
+	silentHitChance = v
+end)
+
+silentTab:AddSection("Checks")
+silentWallT = silentTab:AddToggle("Wall Check", false, function(on)
+	silentWallCheck = on
+end)
+silentTeamT = silentTab:AddToggle("Team Check", true, function(on)
+	silentTeamCheck = on
+end)
+
+silentTab:AddSection("Field of View")
+silentFovT = silentTab:AddToggle("FOV Circle", true, function(on)
+	silentFovOn = on
+end)
+silentFovS = silentTab:AddSlider("FOV Radius", 30, 400, 130, function(v)
+	silentFovRadius = v
+end)
+silentShowT = silentTab:AddToggle("Show Target", true, function(on)
+	silentShowTarget = on
+end)
+silentTab:AddLabel(hookOK
+	and "Bends the game's own hit detection to the target near your aim. Set Method to match the game — try Raycast first, then the FindPartOnRay variants or Mouse. Works on mobile."
+	or "This executor has no hook API, so shots can't be redirected. FOV / target marker still display.")
 
 -- ---------------------------- Settings ----------------------------
 
@@ -2363,6 +2784,7 @@ local function collectConfig()
 		fling = flingT:Get(),
 		uiScale = uiScaleS:Get(),
 		espEnabled = espGroup.Toggle:Get(),
+		espTeam = espTeamT:Get(),
 		esp = esp,
 		aimbot = aimbotT:Get(),
 		fovOn = fovOnT:Get(),
@@ -2370,6 +2792,17 @@ local function collectConfig()
 		wallCheck = wallCheckT:Get(),
 		teamCheck = teamCheckT:Get(),
 		smoothness = smoothnessS:Get(),
+		silent = silentT:Get(),
+		silentMethod = silentMethodD:Get(),
+		silentTargetPart = silentTargetPartD:Get(),
+		silentHit = silentHitS:Get(),
+		silentFovOn = silentFovT:Get(),
+		silentFovRadius = silentFovS:Get(),
+		silentWall = silentWallT:Get(),
+		silentTeam = silentTeamT:Get(),
+		silentShow = silentShowT:Get(),
+		gravity = gravityS:Get(),
+		ragdoll = ragdollT:Get(),
 	}
 end
 
@@ -2381,6 +2814,13 @@ local function applyConfig(cfg)
 	if type(cfg.uiScale) == "number" then uiScaleS:Set(cfg.uiScale) end
 	if type(cfg.fovRadius) == "number" then fovRadiusS:Set(cfg.fovRadius) end
 	if type(cfg.smoothness) == "number" then smoothnessS:Set(cfg.smoothness) end
+	if type(cfg.silentHit) == "number" then silentHitS:Set(cfg.silentHit) end
+	if type(cfg.silentFovRadius) == "number" then silentFovS:Set(cfg.silentFovRadius) end
+	if type(cfg.silentMethod) == "string" then silentMethodD:Set(cfg.silentMethod) end
+	if type(cfg.silentTargetPart) == "string" then silentTargetPartD:Set(cfg.silentTargetPart) end
+	if type(cfg.gravity) == "number" then gravityS:Set(cfg.gravity) end
+	silentMethod = silentMethodD:Get()
+	silentTargetPart = silentTargetPartD:Get()
 	noclipT:Set(cfg.noclip == true)
 	flingT:Set(cfg.fling == true)
 	flyT:Set(cfg.fly == true)
@@ -2388,6 +2828,12 @@ local function applyConfig(cfg)
 	wallCheckT:Set(cfg.wallCheck ~= false)
 	teamCheckT:Set(cfg.teamCheck ~= false)
 	aimbotT:Set(cfg.aimbot == true)
+	silentFovT:Set(cfg.silentFovOn ~= false)
+	silentWallT:Set(cfg.silentWall == true)
+	silentTeamT:Set(cfg.silentTeam ~= false)
+	silentShowT:Set(cfg.silentShow ~= false)
+	silentT:Set(cfg.silent == true)
+	ragdollT:Set(cfg.ragdoll == true)
 	if type(cfg.esp) == "table" then
 		for _, key in ipairs(ESP_ORDER) do
 			local saved = cfg.esp[key]
@@ -2401,6 +2847,7 @@ local function applyConfig(cfg)
 			end
 		end
 	end
+	espTeamT:Set(cfg.espTeam == true)
 	espGroup.Toggle:Set(cfg.espEnabled == true)
 	return true
 end
@@ -2450,10 +2897,14 @@ settingsTab:AddButton("Destroy Menu", function()
 	noclipT:Set(false)
 	espGroup.Toggle:Set(false)
 	aimbotT:Set(false)
-	if fovCircle then
-		pcall(function() fovCircle:Remove() end)
-		fovCircle = nil
+	silentT:Set(false)
+	ragdollT:Set(false)
+	for _, d in ipairs({ fovCircle, silentFovCircle, silentMarker }) do
+		if d then
+			pcall(function() d:Remove() end)
+		end
 	end
+	fovCircle, silentFovCircle, silentMarker = nil, nil, nil
 	if espGui then
 		espGui:Destroy()
 	end
